@@ -1,0 +1,156 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using BepInEx;
+using BepInEx.Bootstrap;
+using Mono.Cecil;
+
+namespace Oathforge
+{
+    // Try the longest vetted sequence first. A smaller sequence is eligible
+    // only when its own first plugin is actually about to load.
+    internal sealed class ReadGroup
+    {
+        internal readonly string[] Ids,Versions;
+        internal readonly OriginalRead[] Reads;
+        internal readonly string First;
+        internal static readonly ReadGroup Harvest=new ReadGroup(
+            "MagicPlugin",
+            new[]{"blacks7ar.MagicPlugin",SuiteEntry.Jotunn,"com.frenvius.Valharvest"},
+            new[]{"2.2.2","2.30.3","3.4.4"},
+            new OriginalRead(2,"Valharvest","507f73ef-3cfc-4543-b396-a203b0020b5e",32147456,31969200,
+                "Valharvest.Bundles.valharvest","Valharvest.Main","AssetLoad",111,10,true));
+        internal static readonly ReadGroup Builders=new ReadGroup(
+            "TeleportBoats",
+            new[]{"odinplus.TeleportBoats","odinplus.TeleportCreatures","odinplus.TeleportCarts","odinplus.TeleportEverything",
+                  "Raelaziel.OdinArchitect","Raelaziel.OdinHorse"},
+            new[]{"0.1.9","0.4.1","0.3.1","3.0.20","1.9.6","1.9.5"},
+            new OriginalRead(4,"OdinArchitect","49f3e069-ed67-45b9-8071-b75eecd57515",21382656,21165141,
+                "OdinArchitect.Assets.odinarchitect","OdinArchitect.OdinArchitect","OA_LoadAssets",53,21,true),
+            new OriginalRead(5,"OdinHorse","5fa6b146-7efe-4e9e-afe4-e17a0901ec25",15693312,15021418,
+                "OdinHorse.assets.horsesets","OdinHorse.OdinHorse","LoadAssetBundle",242,49,false));
+        internal const string Vehicles="dev.zolantris.inventorypatchdetector";
+        internal static readonly ReadGroup Boats=new ReadGroup(
+            "ValPerfMonitor",
+            new[]{"valheimmods.ValPerfMonitor","warpalicious.More_World_Locations_AIO","zolantris.ZdoWatcher",
+                  "zolantris.DynamicLocations","zolantris.ValheimRAFT"},
+            new[]{"1.6.1","5.3.1","1.2.0","1.2.0","5.1.4"},
+            new OriginalRead(1,"More_World_Locations_AIO","3ca08b3e-c409-4620-8be4-1d66ee9fdfaf",10011648,8665203,
+                "More_World_Locations_AIO.assets.vendornpc","More_World_Locations_AIO.Prefabs","LoadPrefabBundles",141,50,true),
+            new OriginalRead(4,"ValheimVehicles","a97e7d60-1119-4204-b2c4-4f74185d14a8",39939584,38416873,
+                "valheim-vehicles","ValheimVehicles.Prefabs.PrefabRegistryController","LoadAssetBundleFromResources",143,123,false));
+        internal readonly bool LoadsLibrary;
+        private static readonly ReadGroup[] starts={
+            Harvest, Builders, Boats,
+            Harvest.Part("Jotunn",1,2),
+            Builders.Part("OdinArchitect",4,2),
+            Builders.Part("OdinArchitect",4,1),
+            Builders.Part("OdinHorse",5,1),
+            Boats.Part("More_World_Locations_AIO",1,4),
+            Boats.Part("More_World_Locations_AIO",1,1),
+            Boats.Part("ValheimRAFT",4,1)
+        };
+        private ReadGroup Part(string name,int at,int count)
+        {
+            return new ReadGroup(name,Ids.Skip(at).Take(count).ToArray(),Versions.Skip(at).Take(count).ToArray(),
+                Reads.Where(r=>r.Index>=at && r.Index<at+count).Select(r=>r.RelativeTo(at)).ToArray());
+        }
+        internal static bool IsStart(string window)
+        {
+            foreach(var candidate in starts)if(window==candidate.First)return true;
+            return false;
+        }
+        internal static ReadGroup Select(string window,ReadSchedule plan,IEnumerable<string> live,string root,out string[] windows)
+        {
+            windows=null;
+            if(plan==null)return null;
+            foreach(var candidate in starts)
+            {
+                if(candidate.First!=window)continue;
+                var sequence=candidate.Windows(plan,live,root);
+                if(sequence==null || sequence[0]!=window)continue;
+                windows=sequence;
+                return candidate;
+            }
+            return null;
+        }
+        private ReadGroup(string name,string[] ids,string[] versions,params OriginalRead[] reads)
+        {
+            Ids=ids;
+            Versions=versions;
+            Reads=reads;
+            LoadsLibrary=ids.Contains(SuiteEntry.Jotunn);
+            First="["+name+" "+versions[0]+"] ("+ids[0]+")";
+        }
+        internal string[] Windows(ReadSchedule schedule,IEnumerable<string> live,string root)
+        {
+            if(schedule==null || !schedule.Before(live,Ids,Versions) ||
+               (!LoadsLibrary && !live.Contains(SuiteEntry.Jotunn)) ||
+               !schedule.Info.TryGetValue(SuiteEntry.Jotunn,out var jotunn) ||
+               jotunn.Metadata.Version!=new Version("2.30.3"))return null;
+            if(LoadsLibrary)
+            {
+                var path=schedule.Files[SuiteEntry.Jotunn];
+                if(!CompatibilityInput.Allowed(path,root) || new FileInfo(path).Length!=526848)return null;
+                using(var module=ModuleDefinition.ReadModule(path))
+                    if(module.Mvid!=new Guid("7c217502-a8f7-41ac-a39d-27d84de131ac"))return null;
+            }
+            var vehicle=Reads.FirstOrDefault(r=>r.Vehicles);
+            if(vehicle!=null && (!live.Contains(Vehicles) || !schedule.Info.TryGetValue(Vehicles,out var detector) ||
+               detector.Metadata.Version!=new Version("1.0.0") ||
+               !string.Equals(Path.GetDirectoryName(schedule.Files[Vehicles]),Path.GetDirectoryName(schedule.Files[Ids[vehicle.Index]]),
+                   StringComparison.OrdinalIgnoreCase)))return null;
+            foreach(var r in Reads)
+            {
+                var file=schedule.Files[r.Vehicles?Vehicles:Ids[r.Index]];
+                if(!CompatibilityInput.Allowed(file,root) || new FileInfo(file).Length!=r.FileSize ||
+                    schedule.Files.Count(kv=>string.Equals(kv.Value,file,StringComparison.OrdinalIgnoreCase))!=1)return null;
+            }
+            return Ids.Select(id=>"["+schedule.Info[id].Metadata.Name+" "+schedule.Info[id].Metadata.Version+"] ("+id+")").ToArray();
+        }
+    }
+    internal sealed class OriginalRead
+    {
+        internal readonly int Index,FileSize,Size;
+        internal readonly string Name,Resource,Label,Type,Method;
+        internal readonly Guid Module;
+        internal readonly bool Library;
+        internal bool Vehicles=>Name=="ValheimVehicles";
+        internal bool Locations=>Name=="More_World_Locations_AIO";
+        private readonly int length,offset;
+        internal OriginalRead RelativeTo(int start)
+            =>new OriginalRead(Index-start,Name,Module.ToString(),FileSize,Size,Resource,Type,Method,length,offset,Library);
+        internal OriginalRead(int index,string name,string guid,int fileSize,int size,string resource,string type,string method,
+                              int length,int offset,bool library)
+        {
+            Index=index;Name=name;Module=new Guid(guid);FileSize=fileSize;Size=size;
+            Type=type;Resource=resource;Method=method;
+            Label=resource.Substring(resource.LastIndexOf('.')+1);
+            this.length=length;this.offset=offset;Library=library;
+        }
+        internal long Locate(FileStream f)
+        {
+            if(f.CanWrite || !f.CanRead || !f.CanSeek || f.Position!=0 || f.Length!=FileSize ||
+               typeof(ModuleDefinition).Module.ModuleVersionId!=new Guid("6034b380-a22b-41a5-96c9-dc29d282c0a9"))return -1;
+            using(var mod=ModuleDefinition.ReadModule(f))
+            {
+                if(mod.Mvid!=Module || mod.Assembly.Name.Name!=Name || mod.Resources.Count>32 ||
+                   ResourcePolicy.Restricted(Name,Module))return -1;
+                var t=mod.GetType(Type);
+                var c=t?.Methods.SingleOrDefault(x=>x.Name==Method);
+                if(c==null || !c.HasBody || c.Body.CodeSize!=length || c.Body.ExceptionHandlers.Count>2)return -1;
+                string callee=Library?"LoadAssetBundleFromResources":"LoadFromStream";
+                string api=Library?"Jotunn.Utils.AssetUtils":"UnityEngine.AssetBundle";
+                if(c.Body.Instructions.Count(i=>i.Offset==offset && i.Operand is MethodReference mr &&
+                    mr.DeclaringType.FullName==api && mr.Name==callee && mr.Parameters.Count==(Library?2:1))!=1)return -1;
+                string trigger=Vehicles?"InitValheimVehiclesAssetBundle":"Awake";
+                var host=Locations?mod.GetType("More_World_Locations_AIO.More_World_Locations_AIOPlugin"):t;
+                if(Locations && !c.Body.Instructions.Any(i=>i.Offset==40 && (i.Operand as string)==Label))return -1;
+                var a=host?.Methods.SingleOrDefault(x=>x.Name==trigger);
+                if(a==null || !a.HasBody || a.Body.Instructions.Count(i=>i.Operand==c)!=1)return -1;
+                return SuiteEntry.DirectoryOffset(mod,f,Resource,Size);
+            }
+        }
+    }
+}
