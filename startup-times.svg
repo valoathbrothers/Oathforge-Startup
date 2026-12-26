@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="238" viewBox="0 0 960 238" role="img" aria-labelledby="title desc">
+  <title id="title">Time to the Valheim main menu</title>
+  <desc id="desc">One launch per condition. Oathforge installed 106.654 seconds. After removing the DLL 331.179 seconds. Shorter is faster.</desc>
+  <rect x="1" y="1" width="958" height="236" rx="16" fill="#14191f" stroke="#38414a"/>
+  <g font-family="Segoe UI,Arial,sans-serif" fill="#f5f2ec">
+    <text x="36" y="44" font-weight="700" font-size="24">Time to main menu</text>
+    <text x="924" y="43" text-anchor="end" font-size="17" fill="#d2dae1">Shorter is faster</text>
+    <path d="M36 64H924" stroke="#39424b"/>
+    <g fill="#27303a">
+      <rect x="248" y="85" width="536" height="26" rx="5"/>
+      <rect x="248" y="137" width="536" height="26" rx="5"/>
+    </g>
+    <rect x="248" y="85" width="158.796" height="26" rx="5" fill="#ffb54b"/>
+    <rect x="248" y="137" width="493.089" height="26" rx="5" fill="#93a8bb"/>
+    <g font-size="20">
+      <text x="36" y="105">Clean install</text>
+      <text x="36" y="157">After removal</text>
+    </g>
+    <g font-size="23" text-anchor="end" font-weight="700">
+      <text x="924" y="106" fill="#ffbf60">1:46.65</text>
+      <text x="924" y="158">5:31.18</text>
+    </g>
+    <text x="36" y="207" font-size="17" fill="#bdc8d3">Valheim 1.0.32  ·  Windows  ·  Same profile  ·  One launch per condition</text>
+  </g>
+</svg>

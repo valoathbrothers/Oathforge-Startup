@@ -1,0 +1,15 @@
+/build/
+/bin/
+/obj/
+.vs/
+*.user
+*.dll
+*.exe
+*.pdb
+*.zip
+*.log
+*.cfg
+*.fch
+*.db
+*.fwl
+BepInEx/
