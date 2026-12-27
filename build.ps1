@@ -5,11 +5,13 @@ param(
     [Parameter(Mandatory)][string]$Core,
     [string]$Csc='C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\Roslyn\csc.exe',
     [string]$OutputDirectory=(Join-Path $PSScriptRoot 'build'),
-    [switch]$CheckRelease,
+    [Alias('CheckRelease')][switch]$CheckCandidate,
+    [string]$ProfilerFixture,
     [switch]$Test
 )
 $ErrorActionPreference='Stop'
-$expected='7CBEECB6AF61012E754DEF9A2D667AA3D301F2BAE759511714605332092B3968'
+# Local test identity only. Packaging and publishing are separate steps.
+$expected='840FCCCF3C0DD1DEFD1890C35BF3FF6F1D8E1A453E5572360BD8DD733E4691ED'
 $managed=Join-Path $Game 'valheim_Data\Managed'
 $references=@('BepInEx','0Harmony','MonoMod.RuntimeDetour','MonoMod.Utils','Mono.Cecil' |
     ForEach-Object { Join-Path $Core "$_.dll" })
@@ -20,18 +22,38 @@ foreach($path in @($Csc)+$references){
 }
 $refs=@($references|ForEach-Object {"/r:$_"})
 $src=@(Get-ChildItem -LiteralPath "$PSScriptRoot\src" -File -Filter *.cs|Sort-Object Name|ForEach-Object FullName)
-if($CheckRelease -and $src.Count -ne 54){throw 'Expected 54 public source files for package 1.0.1.'}
+if($CheckCandidate -and $src.Count -ne 59){throw 'Expected 59 source files for this Public 2.0.0 test build.'}
 $out=[IO.Directory]::CreateDirectory($OutputDirectory).FullName
 $dll=Join-Path $out 'OathforgeStartupPublic.dll'
 & $Csc /nologo /deterministic+ /target:library /optimize+ /warnaserror+ "/out:$dll" @refs @src
 if($LASTEXITCODE){throw 'Compilation failed.'}
 $hash=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
 Write-Output "SHA-256 $hash"
-if($CheckRelease){
-    if($hash -cne $expected){throw 'The output differs from the reviewed DLL. Check toolchain and reference versions.'}
-    Write-Output 'Public 1.0.0 DLL matched the reference for Thunderstore 1.0.1.'
+if($CheckCandidate){
+    if($hash -cne $expected){throw 'The output differs from the tested local DLL. Check toolchain and reference versions.'}
+    Write-Output 'Public 2.0.0 matched the tested local DLL.'
 }
 if($Test){
+    & $Csc /nologo /warnaserror+ /optimize+ "/out:$out\NotificationTests.exe" @refs "$PSScriptRoot\src\MenuNotifications.cs" "$PSScriptRoot\tests\NotificationTests.cs"
+    if($LASTEXITCODE){throw 'Failed to compile notification tests.'}
+    & "$out\NotificationTests.exe" "$Core" "$dll"
+    if($LASTEXITCODE){throw 'Notification tests failed.'}
+    & $Csc /nologo /warnaserror+ /optimize+ "/out:$out\BackpackTests.exe" "$PSScriptRoot\tests\BackpackTests.cs"
+    if($LASTEXITCODE){throw 'Failed to compile backpack tests.'}
+    & "$out\BackpackTests.exe" "$dll" "$Core"
+    if($LASTEXITCODE){throw 'Backpack tests failed.'}
+    & $Csc /nologo /warnaserror+ /optimize+ "/out:$out\ReadPlanTests.exe" "$PSScriptRoot\tests\ReadPlanTests.cs"
+    if($LASTEXITCODE){throw 'Failed to compile read order tests.'}
+    & "$out\ReadPlanTests.exe" "$dll" "$Core"
+    if($LASTEXITCODE){throw 'Read order tests failed.'}
+    & $Csc /nologo /warnaserror+ /optimize+ "/out:$out\LanguageTests.exe" "$PSScriptRoot\src\TranslationSource.cs" "$PSScriptRoot\tests\LanguageTests.cs"
+    if($LASTEXITCODE){throw 'Failed to compile language tests.'}
+    & "$out\LanguageTests.exe"
+    if($LASTEXITCODE){throw 'Language tests failed.'}
+    & $Csc /nologo /warnaserror+ /optimize+ "/out:$out\LanguageFileTests.exe" "$PSScriptRoot\tests\LanguageFileTests.cs"
+    if($LASTEXITCODE){throw 'Failed to compile language file tests.'}
+    & "$out\LanguageFileTests.exe" "$dll" "$Core" "$managed"
+    if($LASTEXITCODE){throw 'Language file tests failed.'}
     & $Csc /nologo /warnaserror+ /optimize+ "/out:$out\Streams.exe" "$PSScriptRoot\src\StreamLayout.cs" "$PSScriptRoot\tests\StreamTests.cs"
     if($LASTEXITCODE){throw 'Failed to compile stream tests.'}
     & "$out\Streams.exe"
@@ -40,4 +62,32 @@ if($Test){
     if($LASTEXITCODE){throw 'Failed to compile inventory tests.'}
     & "$out\InventoryTests.exe" "$dll"
     if($LASTEXITCODE){throw 'Inventory tests failed.'}
+    & $Csc /nologo /warnaserror+ /optimize+ "/out:$out\TranslationCallTests.exe" @refs "$PSScriptRoot\src\TranslationCallsite.cs" "$PSScriptRoot\tests\TranslationCallTests.cs"
+    if($LASTEXITCODE){throw 'Localization compatibility tests failed to compile.'}
+    & "$out\TranslationCallTests.exe" "$Core" "$managed"
+    if($LASTEXITCODE){throw 'Localization compatibility tests failed.'}
+    & $Csc /nologo /warnaserror+ /optimize+ "/r:$Core\0Harmony.dll" "/out:$out\AssetGuardTests.exe" "$PSScriptRoot\tests\AssetGuardTests.cs"
+    if($LASTEXITCODE){throw 'Failed to compile asset checks'}
+    & "$out\AssetGuardTests.exe" "$dll" "$Core" "$managed"
+    if($LASTEXITCODE){throw 'Asset checks failed'}
+    & $Csc /nologo /warnaserror+ /optimize+ "/out:$out\MetadataCases.exe" "$PSScriptRoot\src\StartupMetadata.cs" "$PSScriptRoot\src\StartupTypes.cs" "$PSScriptRoot\tests\MetadataCases.cs"
+    if($LASTEXITCODE){throw 'Failed to compile metadata checks'}
+    & "$out\MetadataCases.exe"
+    if($LASTEXITCODE){throw 'Metadata checks failed'}
+    & $Csc /nologo /warnaserror+ /optimize+ "/out:$out\FamilyCases.exe" "$PSScriptRoot\src\ResourcePolicy.cs" "$PSScriptRoot\tests\FamilyCases.cs"
+    if($LASTEXITCODE){throw 'Failed to compile family checks'}
+    & "$out\FamilyCases.exe"
+    if($LASTEXITCODE){throw 'Resource family checks failed'}
+    & $Csc /nologo /warnaserror+ /optimize+ "/out:$out\NamesCases.exe" @refs "$PSScriptRoot\tests\NamesCases.cs"
+    if($LASTEXITCODE){throw 'Failed to compile source attribution checks'}
+    & "$out\NamesCases.exe" "$dll" "$Core" "$managed"
+    if($LASTEXITCODE){throw 'Source attribution checks failed'}
+    if($ProfilerFixture){
+        if((Get-FileHash -LiteralPath $ProfilerFixture -Algorithm SHA256).Hash -cne
+            'DA8919E02A7D60EBF7590D7222FA80F4A47DAE7313E12338C7406DFE6E293069'){throw 'Unexpected LoadTimeProfiler test input'}
+        & $Csc /nologo /warnaserror+ /optimize+ "/out:$out\ItemHookTests.exe" @refs "$PSScriptRoot\tests\ItemHookTests.cs"
+        if($LASTEXITCODE){throw 'Item hook tests did not compile'}
+        & "$out\ItemHookTests.exe" "$dll" "$Core" "$managed" "$ProfilerFixture"
+        if($LASTEXITCODE){throw 'Item hook tests failed'}
+    }
 }

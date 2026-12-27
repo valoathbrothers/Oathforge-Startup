@@ -1,48 +1,55 @@
 <p align="center">
-  <img src="icon.png" width="128" height="128" alt="A glowing hammer striking an anvil inside a gold knotwork border">
+  <img src="icon.png" width="128" height="128" alt="A hammer striking a glowing anvil">
 </p>
 
-<h1 align="center">Oathforge Startup</h1>
+<h1 align="center">Oathforge Startup 2.0</h1>
 
 <p align="center">
-  Less time waiting for modded Valheim to reach the main menu.<br>
-  <strong>Early release</strong> · Windows client · BepInEx 5
-</p>
-
-<p align="center">
-  <a href="REVIEW.md">Review the code</a> ·
-  <a href="BUILD.md">Reproduce the build</a> ·
+  <strong>Valheim</strong> · Windows client · BepInEx 5 · Experimental<br>
+  <a href="https://thunderstore.io/c/valheim/p/OathBrothers/Oathforge_Startup/">Thunderstore</a> ·
+  <a href="BENCHMARKS.md">Benchmarks</a> ·
+  <a href="REVIEW.md">Code review</a> ·
+  <a href="BUILD.md">Reproduce the DLL</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-I built Oathforge Startup for the long wait that comes with a growing Valheim mod pack. It starts reading selected assets while other plugins initialize and reduces repeated work when loading settings and translations. My goal is to support more mod combinations while preserving how each mod behaves.
+Oathforge Startup helps modded Valheim reach the main menu and load into a world sooner. It starts supported asset reads while other plugins initialize, reuses translation lookups and groups repeated settings writes. The original mods still handle their content.
 
-**For reviewers** — This repository contains the source for `OathBrothers-Oathforge_Startup-1.0.1`. The public DLL reports version `1.0.0`. The [review guide](REVIEW.md) maps the runtime patches, disk writes and compatibility checks to the source files. The [build guide](BUILD.md) includes the reference SHA-256 and two offline test suites.
+**No asset pack to download.** Startup reads installed resources in place. It can keep a small local list of plugin changes, without saving a second copy of other mods' asset bundles.
 
-## What it does
+![Mean time from launch to the player. Startup 1.0 took 165.11 seconds and 2.0 took 122.98 seconds.](startup-times.svg)
 
-- Checks the plugins, dependencies and loading order before starting an early read. A shortcut can turn off when a plugin changes, leaving the original loader to handle that step.
-- Reads installed bundles in place. It keeps a small local record of plugin changes without storing a second copy of the bundles.
-- Groups selected configuration writes and reuses lookups during startup. It temporarily adjusts how much time Unity can spend on the first scene.
+The biggest change came after the menu, during item registration. [Read the timing breakdown and test limits](BENCHMARKS.md). Multiplayer is unverified.
 
-The scope is startup. The plugin leaves graphics quality and the FPS limit alone. Oathforge Performance is a separate project.
+## What changed in 2.0
 
-## One local comparison
+- Faster first world entry on supported ItemStacks installations. Startup groups repeated configuration writes while items register.
+- Earlier asset requests for compatible mods, with checks for plugin order, file identity and dependencies.
+- Less repeated work in translation tables, settings and patch registration.
+- Additional checks when a mod updates or another plugin changes a patched method. Unsupported optimizations can fall back to the original path. Some updates may still need review.
 
-![Time from process launch to confirmed menu controls on one Windows profile. Clean installation took 1 minute 46.65 seconds. After removal it took 5 minutes 31.18 seconds.](startup-times.svg)
+## Install or update
 
-One launch per condition on Valheim 1.0.32. The clean install ran first, followed by a launch after removing the DLL from the same profile. The loader cache differed between the runs. Treat these timings as a case study. Your results will depend on hardware and mod selection. [Test method and limitations](REVIEW.md#what-we-tested)
+1. Close Valheim and select the profile you want to update. Keep one copy of Oathforge Startup.
+2. Install **BepInExPack Valheim** and **Oathforge Startup** through the mod manager. For a manual install, put `OathforgeStartupPublic.dll` in `BepInEx/plugins`.
+3. Launch the game normally. Two BepInEx entries, **Oathforge Startup Public Config** and **Oathforge Startup Public**, come from this single DLL.
 
-## Try it in a separate profile
+Oathforge Performance is optional. Startup checks for an incompatible loader or ValPerfPatcher and can stay inactive. Avoid combining multiple startup optimizers. Earlier loading can raise peak memory use.
 
-1. Install BepInExPack Valheim 5.4.2360. Close the game and remove any older Oathforge Startup DLL from that profile.
-2. [Build the plugin](BUILD.md) and put only `OathforgeStartupPublic.dll` in the profile's `BepInEx/plugins` directory.
-3. Launch Valheim. The DLL registers two BepInEx entries and creates its own settings.
+## Troubleshooting and removal
 
-To troubleshoot early loading, close the game and set `NativeAsync = false` in `BepInEx/config/001.oathforge.config.cfg`. To uninstall, remove the DLL while the game is closed. [Optional settings and inventory cleanup](REVIEW.md#files-on-disk)
+With Valheim closed, change one setting at a time and restart after each change.
+
+| Symptom | File in `BepInEx/config` | Setting to try |
+| --- | --- | --- |
+| Trouble loading assets | `001.oathforge.config.cfg` | `NativeAsync = false` |
+| Trouble registering items | `001.oathforge.config.cfg` | `GroupItemSettings = false` |
+| Uneven loading screen | `oathforge.startup.cfg` | `FirstSceneBudget = false` |
+
+Uninstall through your manager with the game closed, or remove the DLL manually. The two settings files and `BepInEx/cache/OathforgePublic-plugins.v1` can remain inactive. If you want a clean reset, remove only those three files after uninstalling. Leave the rest of your profile intact.
 
 ## Feedback
 
-Please [open an issue](https://github.com/valoathbrothers/Oathforge-Startup/issues) with your Valheim and BepInEx versions, the affected mods, and steps to reproduce the problem. Share only a short, redacted log excerpt. Keep account IDs, save files and personal paths private.
+[Report an issue](https://github.com/valoathbrothers/Oathforge-Startup/issues) with your game version, plugin versions, play mode and steps to reproduce it. If a log is useful, share a short excerpt after removing names, account IDs, local paths and server details. Keep save files private.
 
-Unofficial Valheim mod by OathBrothers. Developed with AI assistance. Multiplayer compatibility is still unverified.
+Free, unofficial Valheim mod by OathBrothers. Developed with AI assistance. Independent of Iron Gate and Coffee Stain.

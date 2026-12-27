@@ -1,4 +1,13 @@
-# Changelog
+# Oathforge Startup
+
+## 2.0.0
+
+- Grouped supported ItemStacks settings writes during world entry and refined ValheimRAFT and menu configuration handling.
+- Overlapped more compatible asset requests and reduced repeated translation lookups and patch preparation.
+- Added checks for plugin updates, dependency changes, registration order and competing patches. Affected shortcuts can fall back to original calls.
+- Kept the local change record small. No third-party asset archive is created. Both the package and DLL report 2.0.0.
+
+[Timing breakdown and limitations](https://github.com/valoathbrothers/Oathforge-Startup/blob/main/BENCHMARKS.md)
 
 ## 1.0.1 · Early release
 

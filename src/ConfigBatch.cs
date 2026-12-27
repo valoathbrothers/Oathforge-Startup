@@ -25,8 +25,6 @@ namespace Oathforge
         private int deferred, writes, explicitWrites;
         private BindingTarget target;
         private BindingScope scope;
-        private Assembly firstLoaded;
-        private long checkTicks;
         private ConfigFile pending;
         private ConfigFile raftFile;
         private bool groupRaft;
@@ -35,7 +33,7 @@ namespace Oathforge
         private bool sequenceTried;
         private UpdateIndex changes;
         private MethodBase[] saveChecks,commentChecks;
-        private bool saveConflict, commentConflict;
+        private bool saveConflict, commentConflict, rewriter, defaultHook;
         internal static bool Compatible {get;private set;}
         private PatchEmission emission;
         private StartupMetadata metadata;
@@ -53,21 +51,11 @@ namespace Oathforge
         private string loading;
         private int initialHits, initialBinds;
         private int joined, initialJoined;
-        private bool observing;
-        private PatchIntervals intervals;
-        private long compatibilityTicks;
-        private int compatibilityCalls;
-        private long firstAssembly,firstConfig;
-        private long configStart,configEnd,saveTicks,firstSaveTicks;
-        private int saveCount;
-        private int newTargets, assemblyLoads, collections;
-        private long startTicks, firstTarget, lastTarget, initialMemory, lastConfig, firstMemoryBundle;
         private bool reportedFallback;
         private readonly HashSet<string> allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         private void Awake()
         {
-            var began=Stopwatch.GetTimestamp();
             try
             {
                 batch=Config.Bind("Startup","BatchBindings",true,"Coalesce repeated binding saves for selected existing config files during plugin initialization only.").Value;
@@ -78,10 +66,6 @@ namespace Oathforge
                 if(Chainloader.PluginInfos.ContainsKey("valheimmods.ValPerfPatcher") ||
                     Directory.Exists(Path.Combine(Paths.PluginPath,"BarryWhite-ValPerfPatcher")))
                     throw new NotSupportedException("ValPerfPatcher installed.");
-                string ltp=Path.Combine(Paths.ConfigPath,"sighsorry.LoadTimeProfiler.cfg");
-                if(File.Exists(ltp) && !System.Text.RegularExpressions.Regex.IsMatch(File.ReadAllText(ltp),
-                    @"(?im)^\s*ConfigWriteCoalescingEnabled\s*=\s*false\s*$"))
-                    throw new NotSupportedException("LoadTimeProfiler coalescing not explicitly disabled.");
                 string names=Config.Bind("Startup","Files",
                     string.Join(",",new List<string>(System.Linq.Enumerable.Distinct(Array.ConvertAll(BindingTarget.Known,t=>t.FileName)))),
                     "Subset of supported existing config filenames. Unknown versions and files always use normal saves. Restart after changes.").Value;
@@ -98,7 +82,7 @@ namespace Oathforge
                 registrationEnabled=groupRaft && Config.Bind("Startup","GroupRaftRegistration",true,
                     "Group only automatic configuration writes during the supported RAFT menu registration.").Value;
                 itemSettingsEnabled=batch && Config.Bind("Startup","GroupItemSettings",true,
-                    "Group automatic writes from the verified ItemStacks setup before the menu.").Value;
+                    "Group automatic ItemStacks binding writes during menu setup and the next verified item registration.").Value;
                 groupDefaults=batch && Config.Bind("Startup","GroupInitialDefaults",true,
                     "For verified mods, group automatic writes of settings still being constructed into an already pending startup save.").Value;
                 var comments=AccessTools.Method(typeof(ConfigEntryBase),nameof(ConfigEntryBase.WriteDescription));
@@ -110,19 +94,24 @@ namespace Oathforge
                 saveChecks=groupDefaults ? new MethodBase[]{save,reload,AccessTools.DeclaredMethod(typeof(ConfigFile),"OnSettingChanged",
                     new[]{typeof(object),typeof(ConfigEntryBase)})} : new MethodBase[]{save,reload};
                 commentChecks=new MethodBase[]{comments,AccessTools.Method(typeof(TomlTypeConverter),nameof(TomlTypeConverter.ConvertToString))};
-                foreach(var method in new[]{save,reload})
+                // An unrelated writer or a changed profiler is not evidence
+                // against game startup, loader inventory, or stream tuning.
+                // Install no Save, Reload or change hooks on this path.
+                if(!StartupHelpers.CanGroup() || !StartupHelpers.Unmodified(save) ||
+                    !StartupHelpers.Unmodified(reload))
                 {
-                    var prior=Harmony.GetPatchInfo(method);
-                    if(prior!=null && prior.Owners.Count!=0)
-                        throw new NotSupportedException("Another mod intercepts config "+method.Name+".");
+                    DisableWrites();
+                    reuse=false;
+                    Logger.LogInfo("Keeping original config handling. Other startup checks remain independent.");
                 }
                 owner=Thread.CurrentThread;
                 current=this;
                 hook=new Harmony(Id);
                 if(batch) hook.Patch(reload,prefix:new HarmonyMethod(typeof(ConfigBatch),nameof(BeforeReload)));
-                hook.Patch(save,
+                if(batch || reuse)hook.Patch(save,
                     prefix:batch ? new HarmonyMethod(typeof(ConfigBatch),nameof(BeforeSave)) : null,
                     transpiler:reuse ? new HarmonyMethod(typeof(Descriptions),nameof(Descriptions.Rewrite)) : null);
+                rewriter=reuse;
                 if(reuse && Descriptions.Matched)descriptions=new Descriptions(null,Config.Bind("Startup","RangeDescriptions",true,
                     "Reuse unchanged comments for stock numeric ranges with the same read-only number format.").Value);
                 if (Config.Bind("Startup","ReadPluginNames",true,
@@ -141,6 +130,7 @@ namespace Oathforge
                     "Use verified instruction writers through the first menu on the supported MonoMod build.").Value;
                 var fastKeys=Config.Bind("Startup","ConfigKeyChecks",true,
                     "Scan setting names with the loader's current list of restricted characters.").Value;
+                fastKeys&=!saveConflict;
                 var lookups=Config.Bind("Startup","SharedMetadata",true,
                     "Reuse successful Harmony field and method lookups during startup.").Value;
                 if(lookups)
@@ -162,39 +152,28 @@ namespace Oathforge
                     Logger.LogInfo("Patch helpers enabled="+(emission!=null));
                 }
                 BepInEx.Logging.Logger.Listeners.Add(this);
-                // Private tester only. Measure existing Harmony work, including
-                // the time spent checking plugin compatibility before assembly load.
-                string trial=Environment.GetEnvironmentVariable("OATHFORGE_TRIAL");
-                if(!string.IsNullOrEmpty(trial) && Path.Combine(trial,"BepInEx")==Paths.BepInExRootPath &&
-                   typeof(Harmony).Module.ModuleVersionId==new Guid("474744d6-5d8e-460f-a08c-d5fd82b5d65f"))
-                {
-                    observing=true;
-                    Logger.LogInfo("Trial early marker setupMs="+((Stopwatch.GetTimestamp()-began)*1000/Stopwatch.Frequency)+
-                        " nowUtc="+DateTime.UtcNow.ToString("o"));
-                    try {intervals=PatchIntervals.Listen();}
-                    catch(Exception){intervals=null;}
-                    ObserveCompatibility();
-                    ObserveSettings(save);
-                    HarmonyLib.Public.Patching.PatchManager.ResolvePatcher+=CountTarget;
-                    AppDomain.CurrentDomain.AssemblyLoad+=CountAssembly;
-                }
                 active=true;
                 Compatible=true;
                 Logger.LogInfo("Binding pass enabled="+batch+", shared comment reuse="+(descriptions!=null)+".");
                 if (Config.Bind("Startup","ReuseTranslationRows",true,
                     "Reuse identical language table parsing until the menu loads. Every translation registration still runs.").Value &&
-                    (!File.Exists(ltp) || System.Text.RegularExpressions.Regex.IsMatch(File.ReadAllText(ltp),
-                        @"(?im)^\s*LocalizationCacheEnabled\s*=\s*false\s*$")))
+                    StartupHelpers.CanGroup(true))
                 {
                     translations = new TranslationRows(Logger,Config.Bind("Startup","SharedLocalization",true,
-                        "Reuse supported directory searches. Embedded plugin dictionaries remain on their original path.").Value);
+                        "Reuse verified language filenames during plugin and menu setup. File contents and registrations remain live.").Value);
                     translations.Install();
                     if(batch && Config.Bind("Startup","ReadTranslationJson",true,
                         "Use a strict string-only reader for supported embedded translation tables during startup.").Value)
                         languageJson=new TranslationJson(Logger);
                 }
             }
-            catch(Exception e){Compatible=false;metadata?.Dispose();itemSettingsEnabled=registrationEnabled=false;Logger.LogWarning("Binding pass skipped: "+e.GetBaseException().Message);Cleanup();}
+            catch(Exception e)
+            {
+                Compatible=false;
+                itemSettingsEnabled=registrationEnabled=false;
+                try { metadata?.Dispose();Logger.LogWarning("Binding pass skipped: "+e.GetBaseException().Message);Cleanup(); }
+                finally { EndTranslations(); }
+            }
         }
 
         private void InstallDefaultGrouping()
@@ -207,6 +186,7 @@ namespace Oathforge
                     Harmony.GetPatchInfo(changed)?.Owners.Count>0)
                     throw new NotSupportedException("Changed or intercepted loader event.");
                 hook.Patch(changed,transpiler:new HarmonyMethod(typeof(ConstructorSaves),nameof(ConstructorSaves.Rewrite)));
+                defaultHook=true;
                 if(!ConstructorSaves.Matched)throw new NotSupportedException("Unknown loader write site.");
                 ConstructorSaves.CanJoin=JoinDefault;
                 Logger.LogInfo("Initial default grouping enabled.");
@@ -242,9 +222,7 @@ namespace Oathforge
             if(!active || flushing || target==null || Thread.CurrentThread!=owner ||
                !ConstructorSaves.IsNewBinding(file,entry,pending))return false;
             if(scope!=null && !scope.Open)return false;
-            long started=observing?Stopwatch.GetTimestamp():0;
             bool known=ConstructorSaves.FromOwner(target,file.ConfigFilePath,Paths.ConfigPath,ReferenceEquals(file,raftFile));
-            if(observing)checkTicks+=Stopwatch.GetTimestamp()-started;
             if(!known)
             {
                 if(!reportedFallback)
@@ -257,6 +235,7 @@ namespace Oathforge
                 }
                 return false;
             }
+            if(!CheckWrite(file))return false;
             ++joined;
             return true;
         }
@@ -266,20 +245,16 @@ namespace Oathforge
         private static bool BeforeSave(ConfigFile __instance)
         {
             var c=current;
-            if(ReferenceEquals(c,null) || !c.active || c.flushing || Thread.CurrentThread!=c.owner) return true;
+            if(ReferenceEquals(c,null) || !c.active || c.saveConflict || c.flushing || Thread.CurrentThread!=c.owner) return true;
             if(c.loading==SuiteEntry.Earlier)MemoryRequest.OnConfiguration(c.hook);
             if(!c.sequenceTried && c.bundles!=null && c.loading==ItemPipeline.Window)
             {
                 c.sequenceTried=true;
                 ItemPipeline.TryBegin(c.hook,c.Logger);
             }
-            if(c.observing)
-            {
-                c.lastConfig=Stopwatch.GetTimestamp();
-                if(c.firstConfig==0)c.firstConfig=c.lastConfig;
-            }
             try
             {
+                if(!c.CheckWrite(__instance))return true;
                 if(c.target==null || !c.allowed.Contains(__instance.ConfigFilePath)) return true;
                 if(c.target.FileName==TranslationJson.EpicId+".cfg" && __instance.ConfigFilePath.EndsWith(c.target.FileName,StringComparison.OrdinalIgnoreCase))
                     c.languageJson?.TryInstall(c.hook);
@@ -294,9 +269,7 @@ namespace Oathforge
                     if(c.SamePath(__instance)) { c.Flush(); c.target=null; }
                     return true;
                 }
-                long started=c.observing?Stopwatch.GetTimestamp():0;
                 bool eligible=__instance.SaveOnConfigSet && BindingCaller(c.target,__instance.ConfigFilePath,ReferenceEquals(__instance,c.raftFile));
-                if(c.observing)c.checkTicks+=Stopwatch.GetTimestamp()-started;
                 if(!eligible)
                 {
                     // An explicit full save includes all current bindings. Never queue a second
@@ -327,10 +300,11 @@ namespace Oathforge
                     return method is MethodInfo m && m.IsGenericMethod && Equals(m.GetGenericMethodDefinition(),generic);
                 if(binding)return only!=null ? Equals(method,only) : target.MatchesCaller(path,Paths.ConfigPath,method,inRaft,
                     target.NeedsParent ? new StackFrame(i+1,false).GetMethod() : null);
-                // Creating a default and reading the existing value can also cause
-                // a save. Continue ONLY through BepInEx configuration internals.
-                // A mod callback or a different assembly ends the search.
-                if(method.DeclaringType!=null && method.Module==typeof(ConfigFile).Module &&
+                // Never cross a settings notification to reach the ItemStacks
+                // constructor. The generated Save wrapper still has to reach
+                // the existing Save-frame check below on the installed Mono.
+                if(!(only is ConstructorInfo) && method.DeclaringType!=null &&
+                   method.Module==typeof(ConfigFile).Module &&
                    method.DeclaringType.Namespace=="BepInEx.Configuration" &&
                    (method.Name=="OnSettingChanged" || method.Name=="set_Value" ||
                     method.Name=="set_BoxedValue" || method.Name=="SetSerializedValue" ||
@@ -355,29 +329,54 @@ namespace Oathforge
             if(!ReferenceEquals(c.pending,__instance))c.target=null;
             c.Flush();
         }
-        internal static bool Uncontested(MethodBase[] methods)
+        // Recheck all callback groups. A patch with another method under
+        // our name must never qualify. Also notice a later removal of our hook.
+        private bool Uncontested(MethodBase[] methods)
         {
             try
             {
-                foreach(var method in methods)
+                if(methods==saveChecks)
                 {
-                    if(method==null)return false;
-                    var info=Harmony.GetPatchInfo(method);
-                    if(info!=null)foreach(var ownerId in info.Owners)if(ownerId!=Id)return false;
+                    if(saveChecks.Length<2 || saveChecks[0]==null || saveChecks[1]==null)return false;
+                    if(!StartupHelpers.BindHooks(Harmony.GetPatchInfo(saveChecks[0]),0,batch,rewriter))return false;
+                    if(!StartupHelpers.BindHooks(Harmony.GetPatchInfo(saveChecks[1]),1,batch,false))return false;
+                    if(saveChecks.Length==3 && (saveChecks[2]==null ||
+                       !StartupHelpers.BindHooks(Harmony.GetPatchInfo(saveChecks[2]),2,false,defaultHook)))return false;
+                    return true;
                 }
+                foreach(var method in methods)if(!StartupHelpers.Unmodified(method))return false;
                 return true;
             }
             catch(Exception){return false;}
         }
-        // A plugin may patch the loader after our Awake. Check again at
-        // plugin boundaries, outside the hot path of individual settings.
+        private void DisableWrites()
+        {
+            saveConflict=true;
+            batch=groupRaft=itemSettingsEnabled=registrationEnabled=groupDefaults=false;
+            ConstructorSaves.CanJoin=null;
+        }
+        // Also verify inside each supported settings window. A plugin can
+        // change a loader method during its own Awake. The current Save (or
+        // the ordinary call from ConstructorSaves) covers its pending file.
+        // Another pending file must retain its order before that live call.
+        private bool CheckWrite(ConfigFile file)
+        {
+            RecheckHooks();
+            if(!saveConflict)return true;
+            if(ReferenceEquals(pending,file))
+            {
+                pending=null;
+                ++explicitWrites;
+            }
+            else if(pending!=null)Flush();
+            return false;
+        }
+
         private void RecheckHooks()
         {
             if(!saveConflict && !Uncontested(saveChecks))
             {
-                saveConflict=true;
-                batch=groupRaft=itemSettingsEnabled=registrationEnabled=false;
-                ConstructorSaves.CanJoin=null;
+                DisableWrites();
                 Logger.LogInfo("Config hooks changed. Keeping standard saves for remaining plugins.");
             }
             if(!commentConflict && (saveConflict || !Uncontested(commentChecks)))
@@ -395,29 +394,12 @@ namespace Oathforge
                 args.Source.SourceName!="BepInEx" || !(args.Data is string message))return;
             if(message.StartsWith("Loading [",StringComparison.Ordinal))
             {
-                emission?.Recheck(); StartupHelpers.CheckEmitter();
+                emission?.Recheck();
                 scope?.Release();
                 scope=null;
                 Flush();
                 ReportCoverage();
                 detected++;
-                if(observing)
-                {
-                    newTargets=assemblyLoads=0;
-                    intervals?.Reset();
-                    firstConfig=firstAssembly=0;
-                    configStart=configEnd=saveTicks=firstSaveTicks=0;
-                    saveCount=0;
-                    firstLoaded=null;
-                    checkTicks=0;
-                    compatibilityTicks=0;
-                    compatibilityCalls=0;
-                    firstTarget=lastTarget=0;
-                    lastConfig=firstMemoryBundle=0;
-                    startTicks=Stopwatch.GetTimestamp();
-                    initialMemory=GC.GetTotalMemory(false);
-                    collections=GC.CollectionCount(0);
-                }
                 descriptions?.Clear();
                 RecheckHooks();
                 Descriptions.Active=descriptions;
@@ -431,6 +413,7 @@ namespace Oathforge
                     scope=new BindingScope(Id,EndFuelSetup);
                 loading=message.Substring(8);
                 StreamSuite.Enter(loading);
+                translations?.DuringChain();
                 initialHits=descriptions?.Hits ?? 0;
                 initialBinds=deferred;
                 initialJoined=joined;
@@ -445,12 +428,6 @@ namespace Oathforge
                 ConstructorSaves.CanJoin=null;
                 Flush();
                 ReportCoverage();
-                if(observing && intervals!=null)
-                {
-                    try { Logger.LogInfo("Trial patch costs "+intervals.Summary()); }
-                    catch(Exception) { Logger.LogDebug("Trial details unavailable."); }
-                }
-                StopObserving();
                 Descriptions.Active=null;
                 PluginNames.Active=null;
                 if(languageJson!=null && languageJson.InScene && message.EndsWith(", 0 skipped, 0 failed)",StringComparison.Ordinal))
@@ -477,140 +454,13 @@ namespace Oathforge
                 Logger.LogInfo("Binding totals requests="+deferred+" flushes="+writes+" explicit="+explicitWrites+" initialDefaults="+joined);
             }
         }
-        internal static void NoteMemoryBundle()
-        {
-            var c=current;
-            if(!ReferenceEquals(c,null) && c.observing && c.owner==Thread.CurrentThread && c.firstMemoryBundle==0)
-                c.firstMemoryBundle=Stopwatch.GetTimestamp();
-        }
-        private void ObserveCompatibility()
-        {
-            try
-            {
-                foreach(var assembly in AppDomain.CurrentDomain.GetAssemblies())
-                {
-                    if(assembly.IsDynamic || assembly.GetName().Name!="HarmonyXInterop" ||
-                       assembly.ManifestModule.ModuleVersionId!=new Guid("81f08ef1-cea9-4311-8daa-f2303fc9e291"))continue;
-                    var type=assembly.GetType("HarmonyXInterop.HarmonyInterop",true);
-                    var method=type.GetMethod("TryShim",BindingFlags.Public|BindingFlags.Static);
-                    if(method==null || method.ReturnType!=typeof(byte[]) || method.GetParameters().Length!=4 ||
-                        Harmony.GetPatchInfo(method)?.Owners.Count>0)return;
-                    hook.Patch(method,prefix:new HarmonyMethod(typeof(ConfigBatch),nameof(BeforeCompatibility)),
-                        postfix:new HarmonyMethod(typeof(ConfigBatch),nameof(AfterCompatibility)));
-                    return;
-                }
-            }
-            catch(Exception){Logger.LogDebug("Compatibility timing unavailable.");}
-        }
-        private void ObserveSettings(MethodInfo save)
-        {
-            try
-            {
-                var ctor=typeof(ConfigFile).GetConstructor(new[]{typeof(string),typeof(bool),typeof(BepInPlugin)});
-                if(ctor!=null && !(Harmony.GetPatchInfo(ctor)?.Owners.Count>0))
-                    hook.Patch(ctor,prefix:new HarmonyMethod(typeof(ConfigBatch),nameof(StartingFile)),
-                        postfix:new HarmonyMethod(typeof(ConfigBatch),nameof(FinishedFile)));
-                hook.Patch(save,prefix:new HarmonyMethod(typeof(ConfigBatch),nameof(StartingSave)),
-                    postfix:new HarmonyMethod(typeof(ConfigBatch),nameof(FinishedSave)));
-            }
-            catch(Exception){Logger.LogDebug("Trial file timing unavailable.");}
-        }
-        private static ConfigBatch TimerOwner()
-        {
-            var c=current;
-            return !ReferenceEquals(c,null) && c.observing && c.owner==Thread.CurrentThread && c.loading!=null ? c : null;
-        }
-        private static void StartingFile(out bool __state)
-        {
-            var c=TimerOwner();
-            __state=!ReferenceEquals(c,null) && c.configStart==0;
-            if(__state)c.configStart=Stopwatch.GetTimestamp();
-        }
-        private static void FinishedFile(bool __state)
-        {
-            var c=TimerOwner();
-            if(__state && !ReferenceEquals(c,null))c.configEnd=Stopwatch.GetTimestamp();
-        }
-        private static void StartingSave(out long __state)
-        {
-            var c=TimerOwner();
-            __state=ReferenceEquals(c,null)?0:Stopwatch.GetTimestamp();
-            if(__state!=0 && c.firstConfig==0)c.firstConfig=__state;
-        }
-        private static void FinishedSave(long __state)
-        {
-            var c=TimerOwner();
-            if(__state==0 || ReferenceEquals(c,null))return;
-            c.lastConfig=Stopwatch.GetTimestamp();
-            long dt=c.lastConfig-__state;
-            if(c.saveCount++==0)c.firstSaveTicks=dt;
-            c.saveTicks+=dt;
-        }
-        private static void BeforeCompatibility(out long __state)
-        {
-            __state=Stopwatch.GetTimestamp();
-        }
-        private static void AfterCompatibility(long __state)
-        {
-            var c=current;
-            if(ReferenceEquals(c,null) || !c.observing || Thread.CurrentThread!=c.owner)return;
-            c.compatibilityTicks+=Stopwatch.GetTimestamp()-__state;
-            ++c.compatibilityCalls;
-        }
-        private void CountTarget(object sender,HarmonyLib.Public.Patching.PatchManager.PatcherResolverEventArgs args)
-        {
-            if(Thread.CurrentThread!=owner)return;
-            lastTarget=Stopwatch.GetTimestamp();
-            if(newTargets++==0)firstTarget=lastTarget;
-        }
-        private void CountAssembly(object sender,AssemblyLoadEventArgs args)
-        {
-            if(Thread.CurrentThread==owner && assemblyLoads++==0)
-            {
-                firstAssembly=Stopwatch.GetTimestamp();
-                firstLoaded=args.LoadedAssembly;
-            }
-        }
-        private void StopObserving()
-        {
-            if(!observing)return;
-            observing=false;
-            intervals?.Dispose();
-            intervals=null;
-            HarmonyLib.Public.Patching.PatchManager.ResolvePatcher-=CountTarget;
-            AppDomain.CurrentDomain.AssemblyLoad-=CountAssembly;
-        }
         private void ReportCoverage()
         {
             if(loading==null)return;
             if(loading==ItemPipeline.Window)ItemPipeline.End(Logger);
             languageJson?.EndPlugin();
-            if(observing)
-            {
-                long now=Stopwatch.GetTimestamp();
-                long mid=newTargets>0 ? firstTarget : now;
-                Logger.LogInfo("Startup window "+loading+" targets="+newTargets+
-                    " assemblies="+assemblyLoads+" collections="+(GC.CollectionCount(0)-collections)+
-                    " preMs="+((mid-startTicks)*1000/Stopwatch.Frequency)+
-                    " spanMs="+((lastTarget-firstTarget)*1000/Stopwatch.Frequency)+
-                    " endMs="+(newTargets>0 ? (now-lastTarget)*1000/Stopwatch.Frequency : 0)+
-                    " startMiB="+(initialMemory/1048576)+" endMiB="+(GC.GetTotalMemory(false)/1048576)+
-                    " lastConfigMs="+(lastConfig>0 ? (lastConfig-startTicks)*1000/Stopwatch.Frequency : -1)+
-                    " arrayLoadMs="+(firstMemoryBundle>0 ? (firstMemoryBundle-startTicks)*1000/Stopwatch.Frequency : -1)+
-                    " firstAssemblyMs="+(firstAssembly>0 ? (firstAssembly-startTicks)*1000/Stopwatch.Frequency : -1)+
-                    " firstConfigMs="+(firstConfig>0 ? (firstConfig-startTicks)*1000/Stopwatch.Frequency : -1)+
-                    " patchMs="+(intervals?.Milliseconds??-1)+" pairs="+(intervals?.Count??-1)+
-                    " unmatched="+(intervals?.Incomplete??-1)+" callerMs="+(checkTicks*1000/Stopwatch.Frequency)+
-                    " firstLoaded="+(firstLoaded?.GetName().Name??"-")+
-                    " compatMs="+(compatibilityTicks*1000/Stopwatch.Frequency)+" compatCalls="+compatibilityCalls+
-                    " configStartMs="+(configStart==0 ? -1 : (configStart-startTicks)*1000/Stopwatch.Frequency)+
-                    " configEndMs="+(configEnd==0 ? -1 : (configEnd-startTicks)*1000/Stopwatch.Frequency)+
-                    " firstSaveMs="+firstSaveTicks*1000/Stopwatch.Frequency+
-                    " saveMs="+saveTicks*1000/Stopwatch.Frequency+" saves="+saveCount);
-                firstLoaded=null;
-            }
             bundles?.Window(Logger,loading);
-            int reused=(descriptions?.Hits ?? 0)-initialHits;
+            int reused=descriptions==null?0:descriptions.Hits-initialHits;
             int grouped=deferred-initialBinds;
             int reads=(namesReader?.Reads ?? 0)-initialReads;
             if(reused!=0 || grouped!=0 || reads!=0)
@@ -634,6 +484,7 @@ namespace Oathforge
                 var file=pending;
                 try
                 {
+                    RecheckHooks();
                     if(descriptions==null)file.Save();
                     else descriptions.Flush(file.Save);
                     pending=null;
@@ -650,7 +501,7 @@ namespace Oathforge
             ItemPipeline.End(Logger);
             BundleReads.Active=null;
         }
-        public void Dispose(){FinishReads();emission?.Stop();active=false;scope?.Release();scope=null;languageJson?.Release();ConstructorSaves.CanJoin=null;Flush();StopObserving();}
+        public void Dispose(){FinishReads();emission?.Stop();active=false;scope?.Release();scope=null;languageJson?.Release();ConstructorSaves.CanJoin=null;Flush();}
         private void Cleanup()
         {
             StreamSuite.End();
@@ -661,7 +512,6 @@ namespace Oathforge
             languageJson?.Release();
             scope?.Release();
             scope=null;
-            StopObserving();
             active=false;
             ConstructorSaves.CanJoin=null;
             Flush();
@@ -678,8 +528,28 @@ namespace Oathforge
         }
         private void Start()
         {
-            if(Removing)return;
-            
+            bool scheduled=false;
+            try
+            {
+                if(Removing || !Compatible)return;
+                BeginMenu();
+                if(translations==null)return;
+                try
+                {
+                    if(TranslationRows.Active==translations || translations.Install())
+                        scheduled=StartCoroutine(translations.UntilMenu())!=null;
+                }
+                catch(Exception e){Logger.LogDebug("Translation startup skipped. "+e.GetBaseException().Message);}
+                if(!scheduled)Logger.LogInfo("Standard translation parsing retained.");
+            }
+            finally
+            {
+                MenuNotifications.DropUnused();
+                if(!scheduled)EndTranslations();
+            }
+        }
+        private void BeginMenu()
+        {
             Cleanup();
             
             Logger.LogInfo("Startup configuration hooks released.");
@@ -688,12 +558,13 @@ namespace Oathforge
                 try { StartCoroutine(metadata.UntilMenu()); }
                 catch(Exception){ metadata.Dispose(); }
             }
+            if(saveConflict || !StartupHelpers.CanGroup()){Logger.LogInfo("Keeping standard menu writes after configuration check.");return;}
             string path=Path.GetFullPath(Path.Combine(Paths.ConfigPath,"zolantris.ValheimRAFT.cfg"));
             if(registrationEnabled && allowed.Contains(path))
             {
                 try
                 {
-                    registration=RegistrationWrites.InstallRaft(Logger,path);
+                    registration=RegistrationWrites.InstallRaft(Logger,path,groupDefaults);
                     if(registration!=null)StartCoroutine(registration.UntilMenu());
                 }
                 catch(Exception e)
@@ -705,6 +576,9 @@ namespace Oathforge
             string itemPath=Path.GetFullPath(Path.Combine(Paths.ConfigPath,"net.mtnewton.itemstacks.cfg"));
             if(itemSettingsEnabled && allowed.Contains(itemPath))
             {
+                if(groupDefaults && descriptions!=null &&
+                   allowed.Contains(Path.Combine(Paths.ConfigPath,MenuComments.PluginId+".cfg")))
+                    MenuNotifications.Prepare();
                 try
                 {
                     items=RegistrationWrites.InstallItems(Logger,itemPath);
@@ -721,18 +595,31 @@ namespace Oathforge
                 try
                 {
                     menuComments=MenuComments.Install(Logger,groupDefaults);
-                    if(menuComments!=null)StartCoroutine(menuComments.UntilMenu());
+                    if(menuComments!=null && StartCoroutine(menuComments.UntilMenu())==null)menuComments.Dispose();
                 }
                 catch(Exception){menuComments?.Dispose();Logger.LogInfo("Keeping original setup comments.");}
             }
-            if (translations != null)
-            {
-                if (TranslationRows.Active == translations || translations.Install())
-                    StartCoroutine(translations.UntilMenu());
-                else Logger.LogInfo("Standard translation parsing retained.");
-            }
         }
-        private void OnDisable(){FinishReads();StartupHelpers.Disable();metadata?.Dispose();menuComments?.Dispose();items?.Dispose();registration?.Dispose();translations?.Dispose();}
-        private void OnDestroy(){StartupHelpers.Disable();metadata?.Dispose();menuComments?.Dispose();items?.Dispose();registration?.Dispose();translations?.Dispose();Cleanup();}
+        private void EndTranslations()
+        {
+            var rows=translations;
+            translations=null;
+            rows?.Dispose();
+        }
+        private void EndMenu()
+        {
+            try { menuComments?.Dispose();items?.Dispose();registration?.Dispose(); }
+            finally { MenuNotifications.Stop();EndTranslations(); }
+        }
+        private void OnDisable()
+        {
+            try { FinishReads();StartupHelpers.Disable();metadata?.Dispose(); }
+            finally { EndMenu(); }
+        }
+        private void OnDestroy()
+        {
+            try { StartupHelpers.Disable();metadata?.Dispose(); }
+            finally { try { EndMenu(); } finally { Cleanup(); } }
+        }
     }
 }

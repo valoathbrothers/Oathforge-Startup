@@ -20,6 +20,7 @@ namespace Oathforge
         [ThreadStatic] private static RegistryWindow enabled;
         private readonly ManualLogSource logger;
         private RegistrySet group;
+        private ReadPredecessors proof;
         private string[] windows,order;
         private int cursor,started,done,claimed;
         private bool handed;
@@ -47,7 +48,7 @@ namespace Oathforge
             enabled=null;
             if(s?.group!=null)s.Close("end");
         }
-        private static bool Free(MethodInfo method)=>method!=null && !(Harmony.GetPatchInfo(method)?.Owners.Count>0);
+        private static bool Free(MethodInfo method)=>method!=null && StartupHelpers.Unmodified(method);
         private static bool Clear()
         {
             var find=typeof(Resources).GetMethods().Single(m=>m.Name=="FindObjectsOfTypeAll" && m.IsGenericMethodDefinition);
@@ -56,11 +57,11 @@ namespace Oathforge
                 Free(typeof(UnityEngine.Object).GetProperty("name").GetGetMethod()) &&
                 Free(typeof(Assembly).GetMethod("GetManifestResourceStream",new[]{typeof(string)}));
         }
-        internal static void DuringItems()
+        internal static void DuringItems(Assembly owner)
         {
             var s=enabled;
             if(s==null || s.group!=null)return;
-            try {s.Prepare(RegistrySet.Equipment,true);}
+            try {s.Prepare(RegistrySet.Equipment,true,owner);}
             catch(Exception e){s.Close("plan-"+e.GetBaseException().GetType().Name);}
         }
         internal static void Enter(string window)
@@ -74,6 +75,7 @@ namespace Oathforge
                     if(s.handed){s.Close("complete");return;}
                     int next=++s.cursor;
                     if(next>=s.windows.Length || window!=s.windows[next] || Chainloader.DependencyErrors.Count!=0 ||
+                       !Clear() || s.proof==null || !s.proof.Arrived(next) ||
                        !Chainloader.PluginInfos.Keys.SequenceEqual(s.order.Take(s.order.Length-s.windows.Length+next)))
                     {s.Close("order");return;}
                     if(next==s.windows.Length-1)s.Deliver();
@@ -83,7 +85,7 @@ namespace Oathforge
             }
             catch(Exception e){s.Close("plan-"+e.GetBaseException().GetType().Name);}
         }
-        private void Prepare(RegistrySet next,bool inside)
+        private void Prepare(RegistrySet next,bool inside,Assembly owner=null)
         {
             if(Chainloader.DependencyErrors.Count!=0 || !Clear())return;
             var root=Paths.PluginPath+Path.DirectorySeparatorChar;
@@ -101,6 +103,9 @@ namespace Oathforge
                AppDomain.CurrentDomain.GetAssemblies().Any(a=>!a.IsDynamic && a.GetName().Name==next.Name))return;
             if(Resources.FindObjectsOfTypeAll<AssetBundle>().Any(b=>b!=null &&
                 next.Labels.Contains(b.name,StringComparer.OrdinalIgnoreCase)))return;
+            var verified=ReadPredecessors.Check(plan,root,next.Ids);
+            if(verified==null || (inside && !verified.Initializing(owner)))return;
+            proof=verified;
             group=next;
             cursor=started=done=claimed=0;
             waiting=0;
@@ -163,7 +168,7 @@ namespace Oathforge
         {
             var target=group;
             if(target==null)return;
-            group=null;
+            group=null;proof=null;
             // Never unload a resource once the owner may have obtained it.
             if(handed)
             {

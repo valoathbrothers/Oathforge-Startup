@@ -42,7 +42,17 @@ namespace Oathforge
                 "valheim-vehicles","ValheimVehicles.Prefabs.PrefabRegistryController","LoadAssetBundleFromResources",143,123,false));
         internal readonly bool LoadsLibrary;
         private static readonly ReadGroup[] starts={
+            // A longer lead needs the same checked chain as the smaller
+            // group, plus its exact, already announced predecessor.
+            Harvest.Lead("Craft From Containers","aedenthorn.CraftFromContainers","4.1.0"),
+            Builders.Lead("Oathforge Startup Public",Plugin.Id,Plugin.Version),
             Harvest, Builders, Boats,
+            // Without ValPerfMonitor, one verified plugin still runs before the
+            // location and vessel pair. The original request, owner, name and
+            // fallback checks apply unchanged. No dependency on Monstrum.
+            new ReadGroup("Monstrum",
+                new[]{"Therzie.Monstrum"}.Concat(Boats.Ids.Skip(1)).ToArray(),
+                new[]{"1.7.0"}.Concat(Boats.Versions.Skip(1)).ToArray(),Boats.Reads),
             Harvest.Part("Jotunn",1,2),
             Builders.Part("OdinArchitect",4,2),
             Builders.Part("OdinArchitect",4,1),
@@ -51,6 +61,11 @@ namespace Oathforge
             Boats.Part("More_World_Locations_AIO",1,1),
             Boats.Part("ValheimRAFT",4,1)
         };
+        private ReadGroup Lead(string name,string id,string version)
+        {
+            return new ReadGroup(name,new[]{id}.Concat(Ids).ToArray(),new[]{version}.Concat(Versions).ToArray(),
+                Reads.Select(r=>r.RelativeTo(-1)).ToArray());
+        }
         private ReadGroup Part(string name,int at,int count)
         {
             return new ReadGroup(name,Ids.Skip(at).Take(count).ToArray(),Versions.Skip(at).Take(count).ToArray(),

@@ -83,6 +83,10 @@ namespace Oathforge
         private FieldInfo menu;
         private Harmony hook;
         private MethodInfo installing;
+        private static readonly MethodInfo rewrite=typeof(MenuAssetLookup).GetMethod(nameof(Rewrite),
+            BindingFlags.NonPublic|BindingFlags.Static);
+        private readonly Dictionary<MethodBase,MethodBase[]> callbacks=new Dictionary<MethodBase,MethodBase[]>();
+        private MethodBase[] readInputs;
         private readonly bool useNames;
         private readonly NameStats stats = new NameStats();
         private int matched, windows, scans, hits, checks, changes;
@@ -110,8 +114,53 @@ namespace Oathforge
         {
             var t = m.DeclaringType;
             return t == typeof(Resources) || t == typeof(ResourcesAPI) ||
+                t?.FullName == "UnityEngine.ResourcesAPIInternal" ||
                 t?.FullName == "UnityEngine.Material" || t?.FullName == "UnityEngine.Shader" ||
                 (t == typeof(UnityEngine.Object) && m.Name == "get_name");
+        }
+        private static MethodBase[] ReadInputs(List<CodeInstruction> src)
+        {
+            const BindingFlags all=BindingFlags.Static|BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
+            var methods=src.Select(x=>x.operand).OfType<MethodBase>().Where(Conflict).ToList();
+            foreach(var type in new[]{typeof(Resources),typeof(ResourcesAPI),
+                typeof(Resources).Assembly.GetType("UnityEngine.ResourcesAPIInternal")})
+            {
+                if(type==null)continue;
+                methods.AddRange(type.GetMethods(all).Where(m=>m.Name=="FindObjectsOfTypeAll" ||
+                    m.Name=="get_ActiveAPI" || m.Name=="get_overrideAPI"));
+            }
+            methods.AddRange(typeof(UnityEngine.Object).GetMethods(all).Where(m=>m.Name=="get_name" ||
+                m.Name=="GetName" || m.Name=="op_Implicit" || m.Name=="op_Equality" || m.Name=="op_Inequality"));
+            return AssetGuard.Inputs(methods);
+        }
+        private void StopReuse()
+        {
+            ++changes;
+            stats.stopped=true;
+        }
+        internal bool AllowRead(Func<MethodBase,bool> free)
+        {
+            if(changes!=0)return false;
+            if(AssetGuard.Clear(readInputs,free))return true;
+            StopReuse();
+            return false;
+        }
+        // A different owner can hook a selector or a Unity API long after
+        // installation. Inspect the callback once before its first instruction.
+        private static void EnterCallback(RuntimeMethodHandle handle)
+        {
+            var self=active;
+            if(self==null || self.changes!=0)return;
+            try
+            {
+                var method=MethodBase.GetMethodFromHandle(handle);
+                if(self.callbacks.TryGetValue(method,out var inputs) &&
+                    AssetGuard.Own(Harmony.GetPatchInfo(method),Id,rewrite,false) &&
+                    AssetGuard.Clear(inputs,StartupHelpers.Unmodified) &&
+                    !Harmony.GetAllPatchedMethods().Any(Conflict))return;
+            }
+            catch(Exception){}
+            self.StopReuse();
         }
 
         internal bool Install()
@@ -136,7 +185,7 @@ namespace Oathforge
             active = this;
             foreach (var method in methods)
             {
-                if (Harmony.GetPatchInfo(method)?.Owners.Count > 0) continue;
+                if (!StartupHelpers.Unmodified(method)) continue;
                 if(!Modules.Contains(method.Module.ModuleVersionId.ToString()))++discovered;
                 installing = method;
                 hook.Patch(method, transpiler: new HarmonyMethod(typeof(MenuAssetLookup), nameof(Rewrite)));
@@ -155,7 +204,16 @@ namespace Oathforge
             var self = active;
             if (self == null || !Equals(self.installing, original)) return instructions;
             var src = instructions.ToList();
+            var inputs=AssetGuard.Inputs(src.Where(x=>x.opcode==OpCodes.Ldftn || x.opcode==OpCodes.Ldvirtftn)
+                .Select(x=>x.operand as MethodBase));
+            var reads=ReadInputs(src);
+            if(!AssetGuard.Clear(inputs,StartupHelpers.Unmodified) ||
+               !AssetGuard.Clear(reads,StartupHelpers.Unmodified))return src;
             if (!TryRewrite(src, generator, self.useNames, self.scan)) return src;
+            self.callbacks[original]=inputs;
+            self.readInputs=self.readInputs==null ? reads : AssetGuard.Inputs(self.readInputs.Concat(reads));
+            src.Insert(0,new CodeInstruction(OpCodes.Call,AccessTools.DeclaredMethod(typeof(MenuAssetLookup),nameof(EnterCallback))));
+            src.Insert(0,new CodeInstruction(OpCodes.Ldtoken,original));
             self.matched++;
             return src;
         }
@@ -265,9 +323,12 @@ namespace Oathforge
                 if (window != null) window.Names = null;
                 return Resources.FindObjectsOfTypeAll<T>();
             }
-            if (ResourcesAPI.overrideAPI != null)
+            // A selector may run between two material searches in this callback.
+            // Recheck the small live API surface before returning a saved array.
+            if (!self.AllowRead(StartupHelpers.Unmodified) || ResourcesAPI.overrideAPI != null)
             {
-                self.changes++; self.stats.stopped = true;
+                if(self.changes==0)self.StopReuse();
+                if(window!=null)window.Names=null;
                 return Resources.FindObjectsOfTypeAll<T>();
             }
             if (window == null)

@@ -16,6 +16,43 @@ namespace Oathforge
         private readonly Func<string,string,bool,bool> match;
         private readonly bool ignoreCase;
         private string[] paths,names;
+        private string[] pending;
+        private string pendingRoot;
+        internal bool Joint;
+        internal int Combined;
+        private string combinedRoot;
+        private bool checkedOrder;
+        internal bool VerifiedOrder{get;private set;}
+        internal int OrderChecks,OrderMismatches;
+        // Restrict this shortcut to the exact reviewed Unity traversal. An
+        // ordinary pattern must have agreed first. Compare every ordered full
+        // name in a new native walk before reusing any multi-match result.
+        internal bool ConfirmOrder(string root,bool sameQuery)
+        {
+            if(checkedOrder || !Joint || paths==null || paths.Length<2 || root==null ||
+               combinedRoot!=root || !Ready)return false;
+            checkedOrder=true;
+            ++OrderChecks;
+            try
+            {
+                if(sameQuery && SameOrder(paths,Directory.EnumerateFiles(root,"*",SearchOption.AllDirectories)))
+                    return VerifiedOrder=true;
+            }
+            catch(Exception){}
+            ++OrderMismatches;
+            return false;
+        }
+        internal static bool SameOrder(string[] snapshot,IEnumerable<string> current)
+        {
+            if(snapshot==null || current==null)return false;
+            int i=0;
+            foreach(var entry in current)
+            {
+                if(i>=snapshot.Length || entry==null || !string.Equals(entry,snapshot[i],StringComparison.Ordinal))return false;
+                ++i;
+            }
+            return i==snapshot.Length;
+        }
         internal FileCatalog(Func<string,string> translate,Func<string,string,bool,bool> match,bool ignoreCase)
         {
             this.translate=translate;
@@ -31,14 +68,27 @@ namespace Oathforge
             var path=runtime.GetType("System.IO.PathInternal",true);
             var sensitive=path.GetMethod("get_IsCaseSensitive",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public);
             var factory=runtime.GetType("System.IO.Enumeration.FileSystemEnumerableFactory",true);
-            foreach(string name in new[]{"NormalizeInputs","MatchesPattern","UserFiles"})
+            foreach(string name in new[]{"NormalizeInputs","MatchesPattern","UserFiles","FileSystemInfos"})
             {
                 var handler=factory.GetMethod(name,BindingFlags.NonPublic|BindingFlags.Static|BindingFlags.Public);
                 if(handler==null || !free(handler))return null;
             }
+            if(!free(typeof(Path).GetMethod("GetFileName",new[]{typeof(string)})) ||
+               !free(typeof(Path).GetMethod("GetFullPath",new[]{typeof(string)})))return null;
             if(sensitive==null || !free(sensitive) || !free(typeof(Directory).GetMethod("EnumerateFiles",
                 new[]{typeof(string),typeof(string),typeof(SearchOption)})))return null;
-            return Create(runtime,!(bool)sensitive.Invoke(null,null),free);
+            var result=Create(runtime,!(bool)sensitive.Invoke(null,null),free);
+            if(result!=null){
+                // These are all the additional public file methods used by the
+                // checked, non-recursive walk. Recheck them with the other APIs.
+                result.Joint=free(typeof(DirectoryInfo).GetMethod("EnumerateFileSystemInfos",
+                        new[]{typeof(string),typeof(SearchOption)})) &&
+                    free(typeof(FileSystemInfo).GetProperty("Attributes").GetGetMethod()) &&
+                    free(typeof(FileInfo).GetProperty("FullName").GetGetMethod()) &&
+                    free(typeof(DirectoryInfo).GetProperty("FullName").GetGetMethod()) &&
+                    free(typeof(DirectoryInfo).GetConstructor(new[]{typeof(string)}));
+            }
+            return result;
         }
 
         internal static FileCatalog Create(Assembly runtime,bool ignoreCase,Func<MethodBase,bool> free)
@@ -67,9 +117,55 @@ namespace Oathforge
         }
 
         internal bool Ready=>paths!=null;
-        internal void Clear(){paths=null;names=null;}
+        internal void Clear()
+        {
+            paths=null;names=null;pending=null;pendingRoot=null;
+            combinedRoot=null;checkedOrder=VerifiedOrder=false;
+        }
+
+        // Decode only names during the existing topology check. Never recurse
+        // through a link. The caller has already armed both change monitors.
+        // Run GetFiles for the first query and again for the first multiple match.
+        internal bool CheckTree(string root)
+        {
+            Clear();
+            if(!Joint || string.IsNullOrEmpty(root) || Path.GetFullPath(root)!=root)return false;
+            int directories=2048,remaining=2*1024*1024;
+            var queue=new Queue<DirectoryInfo>();
+            var entries=new List<string>();
+            queue.Enqueue(new DirectoryInfo(root));
+            while(queue.Count>0){
+                var current=queue.Dequeue();
+                if((current.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=FileAttributes.Directory)
+                    return false;
+                foreach(var entry in current.EnumerateFileSystemInfos("*",SearchOption.TopDirectoryOnly)){
+                    var state=entry.Attributes;
+                    if((state&FileAttributes.ReparsePoint)!=0)return false;
+                    if((state&FileAttributes.Directory)!=0){
+                        if(--directories<0 || !(entry is DirectoryInfo child))return false;
+                        queue.Enqueue(child);
+                    }else{
+                        if(!(entry is FileInfo))return false;
+                        var path=entry.FullName;
+                        remaining-=path.Length;
+                        if(remaining<0 || entries.Count>=8192)return false;
+                        entries.Add(path);
+                    }
+                }
+            }
+            pending=entries.ToArray();pendingRoot=root;
+            return true;
+        }
         internal bool Collect(string root)
         {
+            if(Joint && pending!=null && pendingRoot==root){
+                var complete=pending;
+                Clear();
+                names=complete.Select(Path.GetFileName).ToArray();
+                paths=complete;combinedRoot=root;
+                ++Combined;
+                return true;
+            }
             Clear();
             var list=new List<string>();
             int left=2*1024*1024;

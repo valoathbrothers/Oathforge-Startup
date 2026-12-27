@@ -27,6 +27,9 @@ namespace Oathforge
         private int slot=-1,submitted,claimed,discarded,finished;
         private long waiting;
         private bool tried,earlier;
+        private bool expectingLanguageOwner,advanced;
+        private ReadPredecessors dragon;
+        private string[] prefix,files;
         private string reason;
         private sealed class Ticket
         {
@@ -52,26 +55,42 @@ namespace Oathforge
         {
             Upcoming.Enter(window);
             RegistryWindow.Enter(window);
-            MemoryRequest.Enter(window);
             var s=active;
+            bool handed=s!=null && s.earlier && s.slot<0 && window==s.entries[0].Window &&
+                MemoryRequest.Committed(s.advanced);
+            MemoryRequest.Enter(window);
             if(s==null)return;
             if(s.slot<0)
             {
-                if(window==s.entries[0].Window){s.slot=0;return;}
-                if(s.earlier){s.Stop("order");return;}
-                if(window==SuiteEntry.Earlier && SystemInfo.systemMemorySize>=24000 && Environment.ProcessorCount>=8)
+                if(s.expectingLanguageOwner)
                 {
-                    try {if(Clear())s.Open(true);}
+                    if(MemoryRequest.Waiting)return;
+                    s.expectingLanguageOwner=false;
+                    if(window!=SuiteEntry.Earlier || !MemoryRequest.Arrived || Chainloader.DependencyErrors.Count!=0)
+                        s.Stop("changed predecessor");
+                    return;
+                }
+                if(window==s.entries[0].Window)
+                {
+                    if(s.earlier && (!handed || !s.Prefix(0))){s.Stop("unconfirmed predecessor");return;}
+                    s.slot=0;
+                    return;
+                }
+                if(s.earlier){s.Stop("order");return;}
+                var order=MemoryRequest.NextOrder;
+                if((window==SuiteEntry.Earlier || order!=null) && SystemInfo.systemMemorySize>=24000 && Environment.ProcessorCount>=8)
+                {
+                    try {if(Clear())s.Open(true,order);}
                     catch(Exception e){s.Stop("early-"+e.GetBaseException().GetType().Name);}
                 }
                 return;
             }
             if((s.slot>0 || s.earlier) && s.pending[s.slot]!=null){s.Stop("unused");return;}
             if(++s.slot==s.count){s.Stop("complete");return;}
-            if(window!=s.entries[s.slot].Window)s.Stop("order");
+            if(window!=s.entries[s.slot].Window || !s.Prefix(s.slot))s.Stop("order");
         }
         internal static void End(){active?.Stop("end");Upcoming.End();RegistryWindow.End();MemoryRequest.End();}
-        private static bool Free(MethodBase m)=>m!=null && !(Harmony.GetPatchInfo(m)?.Owners.Count>0);
+        private static bool Free(MethodBase m)=>m!=null && StartupHelpers.Unmodified(m);
         internal static bool Clear()
         {
             if(!BundleReads.CanRequest)return false;
@@ -85,6 +104,36 @@ namespace Oathforge
                !stream.CanRead || !stream.CanSeek || stream.Position!=0)return null;
             return Owner.GetValue(stream) as Module;
         }
+        // Prefix at a Loading event excludes the newly announced plugin.
+        // Inside its real load callback BepInEx has added that one extra key.
+        internal static bool Ordered(string[] expected,IEnumerable<string> actual,int completed,int length)
+        {
+            return expected!=null && actual!=null && length>=MembersMinimum && length<=MembersMinimum+1 &&
+                expected.Length>=length && completed>=0 && completed<=length &&
+                actual.SequenceEqual(expected.Take(expected.Length-length+completed));
+        }
+        private static int MembersMinimum=>SuiteEntry.Members.Length;
+        private bool Prefix(int completed)
+        {
+            try
+            {
+                if(!Ordered(prefix,Chainloader.PluginInfos.Keys,completed,count) ||
+                   Chainloader.DependencyErrors.Count!=0 || !Clear() || (earlier && (dragon==null || !dragon.Arrived(1))))return false;
+                if(count>MembersMinimum && !Free(jotunn))return false;
+                for(int i=0;i<completed;++i){
+                    var e=entries[i];
+                    if(!Chainloader.PluginInfos.TryGetValue(e.Id,out var p) || p.Instance==null ||
+                       p.Metadata.GUID!=e.Id || p.Metadata.Name!=e.Name || p.Metadata.Version.ToString()!=e.Version ||
+                       !string.Equals(files[i],p.Location,StringComparison.OrdinalIgnoreCase))return false;
+                    var module=p.Instance.GetType().Module;
+                    if(module.Assembly.IsDynamic || module.Assembly.ManifestModule!=module ||
+                       module.ModuleVersionId!=e.Module || ResourcePolicy.Restricted(module) ||
+                       !string.Equals(files[i],module.Assembly.Location,StringComparison.OrdinalIgnoreCase))return false;
+                }
+                return true;
+            }
+            catch(Exception){return false;}
+        }
         private bool Actual(Stream stream)
         {
             var e=entries[slot];
@@ -95,7 +144,10 @@ namespace Oathforge
                 !Chainloader.PluginInfos.TryGetValue(e.Id,out var current) ||
                 !string.Equals(current.Location,module.Assembly.Location,StringComparison.OrdinalIgnoreCase) ||
                 ((slot!=0 || earlier) && !string.Equals(pending[slot].path,current.Location,StringComparison.OrdinalIgnoreCase)) ||
+                current.Metadata.GUID!=e.Id || current.Metadata.Name!=e.Name ||
                 current.Metadata.Version.ToString()!=e.Version || Chainloader.DependencyErrors.Count!=0 ||
+                (prefix!=null && !Ordered(prefix,Chainloader.PluginInfos.Keys,slot+1,count)) ||
+                module.Assembly.ManifestModule!=module || ResourcePolicy.Restricted(module) ||
                 !Clear() || StreamLayout.Inspect(stream)!=StreamLayout.Kind.Lzma)return false;
             bool armory=e==SuiteEntry.ValheimArmory;
             var caller=armory?module.GetType("ValheimArmory.ValheimArmory",true).GetMethod("LoadAssets",
@@ -123,16 +175,19 @@ namespace Oathforge
                 new[]{typeof(string),typeof(Assembly)});
             return Free(jotunn) && jotunn.GetMethodBody().GetILAsByteArray().Length==124;
         }
-        private void Open(bool advance)
+        private void Open(bool advance,string[] nextOrder=null)
         {
             if(Chainloader.DependencyErrors.Count>0){Stop("dependency");return;}
             var cache=TypeLoader.LoadAssemblyCache<PluginInfo>("chainloader");
-            var paths=SuiteEntry.PathsFor(cache,Chainloader.PluginInfos.Keys,
-                Paths.PluginPath+Path.DirectorySeparatorChar,Paths.ProcessName,advance);
+            IEnumerable<string> live=nextOrder;
+            if(live==null)live=Chainloader.PluginInfos.Keys.ToArray();
+            var paths=SuiteEntry.PathsFor(cache,live,
+                Paths.PluginPath+Path.DirectorySeparatorChar,Paths.ProcessName,advance,out dragon);
             if(advance && paths==null)return; // ordinary four-plugin check at AirAnimals
             if(paths==null || (!advance && !string.Equals(paths[0],Chainloader.PluginInfos[entries[0].Id].Location,
                    StringComparison.OrdinalIgnoreCase))){Stop("plan");return;}
             earlier=advance;
+            expectingLanguageOwner=advanced=nextOrder!=null;
             tried=true;
             var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach(var bundle in Resources.FindObjectsOfTypeAll<AssetBundle>())
@@ -149,6 +204,9 @@ namespace Oathforge
                 if(t.offset<=0 || !names.Add(t.name)){Stop("resource");return;}
                 if(i==count)++count;
             }
+            files=paths;
+            prefix=(advance ? live.Concat(new[]{MemorySource.Id}) : live.Take(live.Count()-1))
+                .Concat(entries.Take(count).Select(e=>e.Id)).ToArray();
             if(!advance){pending[0].lease.Dispose();pending[0]=null;}
             for(int i=advance?0:1;i<SuiteEntry.Members.Length;++i)
             {
@@ -200,7 +258,7 @@ namespace Oathforge
                 finally{try{t.lease?.Dispose();}catch(Exception){reason="cleanup";}}
             }
             if(tried)log.LogInfo("Suite requests started="+submitted+" finished="+finished+
-                " claimed="+claimed+" unused="+discarded+" waitMs="+(waiting*1000/Stopwatch.Frequency)+" status="+reason+" early="+earlier);
+                " claimed="+claimed+" unused="+discarded+" waitMs="+(waiting*1000/Stopwatch.Frequency)+" status="+reason+" early="+earlier+" withLanguage="+advanced);
         }
         internal static bool Take(Stream input,out long stamp,out AssetBundle result)
         {

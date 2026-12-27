@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Security.Cryptography;
 using BepInEx;
 using BepInEx.Bootstrap;
 using BepInEx.Configuration;
@@ -18,12 +19,14 @@ namespace Oathforge
     internal sealed class RegistrationWrites : IDisposable
     {
         internal const string Id="oathforge.startup.registration";
-        [ThreadStatic] private static RegistrationWrites owner, writer;
+        [ThreadStatic] private static RegistrationWrites owner, writer, completing;
+        private bool completed;
         private readonly ManualLogSource log;
         private readonly ConfigFile file;
         private readonly FieldInfo registryFile;
         private readonly MethodBase final;
-        private readonly bool itemSettings;
+        private readonly bool itemSettings,allowDefaults;
+        private byte[] beforeWrites;
         private readonly Stopwatch elapsed=new Stopwatch();
         private Harmony listener, writes;
         private FieldInfo menu;
@@ -33,16 +36,17 @@ namespace Oathforge
         private static readonly MethodInfo Save=AccessTools.DeclaredMethod(typeof(ConfigFile),"Save",Type.EmptyTypes);
         private static readonly MethodInfo Reload=AccessTools.DeclaredMethod(typeof(ConfigFile),"Reload",Type.EmptyTypes);
 
-        internal RegistrationWrites(ManualLogSource log,ConfigFile file,FieldInfo registryFile,MethodBase final)
+        internal RegistrationWrites(ManualLogSource log,ConfigFile file,FieldInfo registryFile,MethodBase final,bool allowDefaults=true)
         {
             this.log=log;
             this.file=file;
             this.registryFile=registryFile;
             this.final=final;
             itemSettings=final is ConstructorInfo;
+            this.allowDefaults=allowDefaults && !itemSettings;
         }
-        private static bool Free(MethodBase m) => m!=null && !(Harmony.GetPatchInfo(m)?.Owners.Count>0);
-        internal static RegistrationWrites InstallRaft(ManualLogSource log,string path)
+        private static bool Free(MethodBase m) => StartupHelpers.Unmodified(m);
+        internal static RegistrationWrites InstallRaft(ManualLogSource log,string path,bool defaults)
         {
             if(!Chainloader.PluginInfos.TryGetValue(Plugin.Detector,out var detector) ||
                !Chainloader.PluginInfos.TryGetValue("zolantris.ValheimRAFT",out var raft) ||
@@ -63,7 +67,7 @@ namespace Oathforge
             var end=AccessTools.DeclaredMethod(registry,"FinalizeRegistration",Type.EmptyTypes);
             var field=AccessTools.DeclaredField(registry,"_config");
             if(field==null || !field.IsStatic || field.FieldType!=typeof(ConfigFile))return null;
-            var result=new RegistrationWrites(log,file,field,end){menu=menu};
+            var result=new RegistrationWrites(log,file,field,end,defaults){menu=menu};
             return result.Attach(outer) ? result : null;
         }
         internal static RegistrationWrites InstallItems(ManualLogSource log,string path)
@@ -116,7 +120,7 @@ namespace Oathforge
                 MenuComments.End();
                 if(writer!=null && writer.itemSettings)writer.Dispose();
                 var info=Harmony.GetPatchInfo(__originalMethod);
-                if(info==null || info.Owners.Any(x=>x!=Id)){c.reason="other listeners";return;}
+                if(info==null || info.ILManipulators.Count!=0 || info.Owners.Any(x=>x!=Id)){c.reason="other listeners";return;}
                 if(!c.OpenWrites())return;
                 __state=c;
             }
@@ -134,10 +138,11 @@ namespace Oathforge
                 {reason="settings ownership";return false;}
             writes=new Harmony(Id+(itemSettings?".itemsettings":".writes"));
             writes.Patch(Reload,prefix:new HarmonyMethod(typeof(RegistrationWrites),nameof(BeforeReload)));
-            writes.Patch(Save,prefix:new HarmonyMethod(typeof(RegistrationWrites),nameof(BeforeSave)));
+            writes.Patch(Save,prefix:new HarmonyMethod(typeof(RegistrationWrites),nameof(BeforeSave)),
+                postfix:itemSettings?new HarmonyMethod(typeof(RegistrationWrites),nameof(AfterSave)):null);
             var change=AccessTools.DeclaredMethod(typeof(ConfigFile),"OnSettingChanged",
                 new[]{typeof(object),typeof(ConfigEntryBase)});
-            if(Free(change))
+            if(allowDefaults && Free(change))
             {
                 writes.Patch(change,transpiler:new HarmonyMethod(typeof(ConstructorSaves),nameof(ConstructorSaves.Rewrite)));
                 if(ConstructorSaves.Matched)ConstructorSaves.CanJoin=JoinDefault;
@@ -146,6 +151,36 @@ namespace Oathforge
             active=true;
             elapsed.Start();
             return true;
+        }
+        // Never hold an ItemStacks default or restored-value notification.
+        // Bind's final automatic save alone may be combined. Capture only a
+        // digest of the user's config before the first such save. No file
+        // contents survive the call or leave the process.
+        private byte[] ReadStamp()
+        {
+            try
+            {
+                using(var stream=new FileStream(file.ConfigFilePath,FileMode.Open,FileAccess.Read,FileShare.Read))
+                using(var hash=SHA256.Create())
+                    return stream.Length<=8388608 ? hash.ComputeHash(stream) : null;
+            }
+            catch(IOException){return null;}
+            catch(UnauthorizedAccessException){return null;}
+            catch(CryptographicException){return null;}
+        }
+        private bool Unchanged()
+        {
+            if(!itemSettings)return true;
+            var now=ReadStamp();
+            return beforeWrites!=null && now!=null && beforeWrites.SequenceEqual(now);
+        }
+        private bool MayGroup()
+        {
+            if(!itemSettings)return true;
+            if(!ReferenceEquals(registryFile.GetValue(null),file) ||
+               !StartupHelpers.WriterSafe(final,Save,Reload))return false;
+            if(!pending)beforeWrites=ReadStamp();
+            return beforeWrites!=null;
         }
         private bool IsTarget(ConfigFile candidate)
         {
@@ -181,23 +216,70 @@ namespace Oathforge
             {
                 if(__instance.SaveOnConfigSet && ConfigBatch.BindingCaller(null,null,false,c.final))
                 {
-                    c.pending=true;
-                    ++c.Grouped;
-                    return false;
+                    if(c.MayGroup())
+                    {
+                        c.pending=true;
+                        ++c.Grouped;
+                        return false;
+                    }
+                    c.reason="owner or configuration changed";
+                    c.active=false;
                 }
             }
-            catch(Exception) { }
-            // A manual save writes the pending bindings, too.
-            c.pending=false;
+            catch(Exception) { c.reason="caller check failed";c.active=false; }
+            // The item writer observes completion separately. No failed or
+            // suppressed manual Save may clear outstanding automatic work.
+            if(!c.itemSettings)c.pending=false;
             return true;
+        }
+        private static void AfterSave(ConfigFile __instance,bool __runOriginal)
+        {
+            var closing=completing;
+            if(closing!=null && ReferenceEquals(__instance,closing.file))
+            {
+                closing.completed=__runOriginal;
+                return;
+            }
+            var c=writer;
+            if(__runOriginal && c!=null && c.itemSettings && !c.flushing && ReferenceEquals(c.file,__instance))
+            {
+                c.pending=false;
+                c.beforeWrites=null;
+            }
         }
         private void Flush()
         {
             if(!pending || flushing)return;
-            pending=false;
+            if(itemSettings && (!ReferenceEquals(registryFile.GetValue(null),file) || !Unchanged()))
+            {
+                // Preserve an intervening edit, replacement or deletion. The
+                // original Reload can now read it without our stale write.
+                pending=false;
+                active=false;
+                beforeWrites=null;
+                log?.LogWarning("Item settings changed or could no longer be verified. Left the file untouched.");
+                return;
+            }
             flushing=true;
-            try { file.Save();++Saved; }
-            finally { flushing=false; }
+            var last=completing;
+            try
+            {
+                if(itemSettings){completed=false;completing=this;}
+                file.Save();
+                if(itemSettings && !completed)
+                {
+                    // Another prefix may have suppressed the original. Let
+                    // that decision stand without reporting a successful save.
+                    active=false;
+                    pending=false;
+                    log?.LogWarning("Item settings save was skipped. Keeping normal binding writes.");
+                    return;
+                }
+                ++Saved;
+                pending=false;
+                beforeWrites=null;
+            }
+            finally { completing=last;flushing=false; }
         }
         private static void Finish(RegistrationWrites __state){__state?.Close();}
         private void Close()
@@ -209,8 +291,17 @@ namespace Oathforge
             writes=null;
             if(ConstructorSaves.CanJoin==JoinDefault)ConstructorSaves.CanJoin=null;
             try { Flush(); }
+            catch(IOException) when(itemSettings)
+            {
+                // One recovery attempt on close, only against unchanged data.
+                // Even if it succeeds, preserve the original I/O error.
+                try { if(pending && Unchanged())Flush(); }
+                catch(Exception e){log?.LogWarning("Item settings recovery failed. "+e.GetType().Name);}
+                throw;
+            }
             finally
             {
+                beforeWrites=null;
                 elapsed.Stop();
                 hooks.UnpatchSelf();
                 if(itemSettings)StartupHelpers.Watch(log,file,registryFile,final);

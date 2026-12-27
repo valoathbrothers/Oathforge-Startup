@@ -43,12 +43,12 @@ namespace Oathforge
         private long pendingBytes,peakBytes;
         private readonly Queue<Ticket> queue=new Queue<Ticket>(10);
         private AssetBundle prepared;
-        private static bool Free(MethodBase m)=>m!=null && !(Harmony.GetPatchInfo(m)?.Owners.Count>0);
+        private static bool Free(MethodBase m)=>StartupHelpers.Unmodified(m);
+        private static readonly MethodInfo rewriter=typeof(ItemPipeline).GetMethod(nameof(Rewrite),
+            BindingFlags.NonPublic|BindingFlags.Static|BindingFlags.DeclaredOnly);
         private bool Eligible()
         {
-            var p=Harmony.GetPatchInfo(constructor);
-            return matched && p!=null && p.Owners.Count==1 && p.Transpilers.Count==1 && p.Transpilers[0].owner==Id &&
-                p.Prefixes.Count+p.Postfixes.Count+p.ILManipulators.Count+p.Finalizers.Count==0 &&
+            return matched && AssetGuard.Own(Harmony.GetPatchInfo(constructor),Id,rewriter,false) &&
                 BundleReads.CanRequest && guards.All(Free);
         }
         internal static void TryBegin(Harmony hook,ManualLogSource log)
@@ -222,7 +222,7 @@ namespace Oathforge
                     s.peak=Math.Max(s.peak,s.queue.Count);
                     ++s.started;
                 }
-                if(s.cursor==24)RegistryWindow.DuringItems();
+                if(s.cursor==24)RegistryWindow.DuringItems(s.assembly);
             }
             catch(Exception){s.Cancel("begin");}
         }

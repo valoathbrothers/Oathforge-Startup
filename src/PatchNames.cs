@@ -16,6 +16,59 @@ namespace Oathforge
     {
         // Only plain Cecil references on the loading thread qualify. Keep MonoMod's
         // own assembly selection, cache, resolution and patch-generation code.
+        private static string[] fieldNames;
+        private static int fieldsFound,fieldsTried;
+        private static MethodInfo[] accessors;
+        internal static void VerifyFieldNames()
+        {
+            try
+            {
+                if(fieldNames!=null && Array.Exists(accessors,m=>!Unmodified(m)))fieldNames=null;
+            }
+            catch(Exception){fieldNames=null;}
+        }
+        private static void BeginFieldNames()
+        {
+            try
+            {
+                accessors=new[]{
+                    typeof(FieldReference).GetProperty("FullName").GetMethod,
+                    typeof(FieldReference).GetProperty("FieldType").GetMethod,
+                    typeof(FieldReference).GetProperty("Name").GetMethod,
+                    typeof(FieldReference).GetProperty("DeclaringType").GetMethod,
+                    typeof(TypeReference).GetProperty("FullName").GetMethod,
+                    typeof(Mono.Cecil.MemberReference).GetProperty("FullName").GetMethod
+                };
+                fieldNames=new string[4096*4];
+                VerifyFieldNames();
+            }
+            catch(Exception){fieldNames=null;}
+        }
+        // Keep the original field formatter on misses. Restrict reuse to the
+        // pinned Cecil data type, never definitions, custom types or generic combinations.
+        internal static string FieldText(Mono.Cecil.MemberReference reference)
+        {
+            if(fieldNames==null || loader!=Thread.CurrentThread || reference.GetType()!=typeof(FieldReference))
+                return reference.FullName;
+            var f=(FieldReference)reference;
+            string owner=Plain(f.DeclaringType), type=Plain(f.FieldType);
+            string name=f.Name;
+            if(owner==null || type==null || name==null)return reference.FullName;
+            int slot=((owner.GetHashCode()^name.GetHashCode())&4095)*4;
+            var list=fieldNames;
+            if(list[slot]==name && list[slot+1]==type && list[slot+2]==owner)
+            {
+                ++fieldsFound;
+                return list[slot+3];
+            }
+            ++fieldsTried;
+            string result=reference.FullName;
+            list[slot]=name;
+            list[slot+1]=type;
+            list[slot+2]=owner;
+            list[slot+3]=result;
+            return result;
+        }
         private static Thread loader;
         private static MethodInfo idCall,assemblyCall;
         private static int nameHits,asmHits,misses,keyHits;
@@ -45,6 +98,7 @@ namespace Oathforge
                 if(!recognized)return;
                 names=new string[4096*8];assemblies=new string[1024*2];identities=new int[1024];keys=new string[16384*4];
                 recentSlots=new int[1024];
+                BeginFieldNames();
                 neg=CultureInfo.CurrentCulture.NumberFormat.NegativeSign;
                 loader=Thread.CurrentThread;
                 InstallDiscovery(hook);
@@ -54,13 +108,13 @@ namespace Oathforge
         }
         internal static string WithStats(string summary) =>
             summary+" signatureHits="+nameHits+" assemblyHits="+asmHits+" learned="+misses+" lookupKeyHits="+keyHits+
-            " methodLists="+methodHits+" emptyAttributes="+emptyHits+" buffers="+bufferHits+
-            " typedEmits="+typedEmits+" recentKeyHits="+recentHits;
+            " methodLists="+methodHits+" emptyAttributes="+emptyHits+" discovery="+discoveryState+" buffers="+bufferHits+
+            " typedEmits="+typedEmits+" recentKeyHits="+recentHits+" fieldKeys="+fieldsFound+" fieldMisses="+fieldsTried;
         internal static void EndNames()
         {
+            fieldNames=null;accessors=null;
             loader=null;names=null;assemblies=null;identities=null;keys=null;spareKey=null;recentSlots=null;
-            lastClass=null;lastMethods=null;emptyMethods=null;
-            fastEmit=null;typedTarget=null;typedGenerator=null;
+            ForgetDiscovery();
         }
         private static IEnumerable<CodeInstruction> ReplaceNameCalls(IEnumerable<CodeInstruction> instructions)
         {
@@ -72,6 +126,14 @@ namespace Oathforge
                 if(Equals(ins.operand,idCall))ids++;
                 if(Equals(ins.operand,assemblyCall))asm++;
                 if(Equals(ins.operand,concat))joins++;
+            }
+            var full=typeof(Mono.Cecil.MemberReference).GetProperty("FullName").GetMethod;
+            var fieldSite=code.FindIndex(op=>op.opcode==Op.Callvirt && Equals(op.operand,full));
+            if(fieldSite==37 && code[fieldSite-1].opcode==Op.Ldfld && code[fieldSite-1].operand is FieldInfo source &&
+               source.Name=="mref" && source.FieldType==typeof(Mono.Cecil.MemberReference) && code[fieldSite].blocks.Count==0)
+            {
+                code[fieldSite].opcode=Op.Call;
+                code[fieldSite].operand=AccessTools.DeclaredMethod(typeof(StartupHelpers),nameof(FieldText));
             }
             // The second ID lookup omits the declaring type and stays on the original path.
             recognized=ids==2 && asm==3 && joins==1;

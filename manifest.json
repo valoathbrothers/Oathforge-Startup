@@ -1,8 +1,8 @@
 {
   "name": "Oathforge_Startup",
-  "version_number": "1.0.1",
-  "website_url": "",
-  "description": "Early release. Get to the Valheim main menu sooner by loading supported mod assets earlier and reducing repeated startup work. Speed gains vary by PC and mod list.",
+  "version_number": "2.0.0",
+  "website_url": "https://github.com/valoathbrothers/Oathforge-Startup",
+  "description": "Helps modded Valheim reach the menu and load worlds sooner by overlapping supported asset reads and grouping settings writes. No extra asset archive. Windows client.",
   "dependencies": [
     "denikson-BepInExPack_Valheim-5.4.2360"
   ]

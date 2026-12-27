@@ -1,25 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="238" viewBox="0 0 960 238" role="img" aria-labelledby="title desc">
-  <title id="title">Time to the Valheim main menu</title>
-  <desc id="desc">One launch per condition. Oathforge installed 106.654 seconds. After removing the DLL 331.179 seconds. Shorter is faster.</desc>
-  <rect x="1" y="1" width="958" height="236" rx="16" fill="#14191f" stroke="#38414a"/>
-  <g font-family="Segoe UI,Arial,sans-serif" fill="#f5f2ec">
-    <text x="36" y="44" font-weight="700" font-size="24">Time to main menu</text>
-    <text x="924" y="43" text-anchor="end" font-size="17" fill="#d2dae1">Shorter is faster</text>
-    <path d="M36 64H924" stroke="#39424b"/>
-    <g fill="#27303a">
-      <rect x="248" y="85" width="536" height="26" rx="5"/>
-      <rect x="248" y="137" width="536" height="26" rx="5"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="300" viewBox="0 0 960 300" role="img" aria-labelledby="title desc">
+  <title id="title">Time from launch to first spawn</title>
+  <desc id="desc">The menu and first world load together took 165.11 seconds in version 1.0 and 122.98 seconds in 2.0.</desc>
+  <rect width="960" height="300" rx="16" fill="#0e1b29"/>
+  <g fill="#edf4fc" font-family="Segoe UI, Arial, sans-serif">
+    <text x="36" y="48" font-weight="700" font-size="29">Time from launch to first spawn</text>
+    <text x="924" y="46" text-anchor="end" font-weight="600" font-size="18" fill="#eac381">Lower is better</text>
+    <text x="36" y="110.5" font-weight="600" font-size="21">1.0</text>
+    <rect x="111" y="82" width="392.73" height="43" rx="0" fill="#67cfcd"/>
+    <rect x="503.73" y="82" width="275.96" height="43" fill="#f3c379"/>
+    <g fill="#0e1b29" font-size="19" font-weight="600" text-anchor="middle">
+      <text x="307.36424999999997" y="110.5">96.97 s</text>
+      <text x="641.70795" y="110.5">68.14 s</text>
     </g>
-    <rect x="248" y="85" width="158.796" height="26" rx="5" fill="#ffb54b"/>
-    <rect x="248" y="137" width="493.089" height="26" rx="5" fill="#93a8bb"/>
-    <g font-size="20">
-      <text x="36" y="105">Clean install</text>
-      <text x="36" y="157">After removal</text>
+    <text x="793.69" y="110.5" font-size="22" font-weight="700">165.11 s</text>
+    <text x="36" y="183.5" font-weight="600" font-size="21">2.0</text>
+    <rect x="111" y="155" width="374.33" height="43" rx="0" fill="#67cfcd"/>
+    <rect x="485.33" y="155" width="123.73" height="43" fill="#f3c379"/>
+    <g fill="#0e1b29" font-size="19" font-weight="600" text-anchor="middle">
+      <text x="298.164675" y="183.5">92.43 s</text>
+      <text x="547.1951250000001" y="183.5">30.55 s</text>
     </g>
-    <g font-size="23" text-anchor="end" font-weight="700">
-      <text x="924" y="106" fill="#ffbf60">1:46.65</text>
-      <text x="924" y="158">5:31.18</text>
-    </g>
-    <text x="36" y="207" font-size="17" fill="#bdc8d3">Valheim 1.0.32  ·  Windows  ·  Same profile  ·  One launch per condition</text>
+    <text x="623.06" y="183.5" font-size="22" font-weight="700">122.98 s</text>
+    <rect x="36" y="251" width="16" height="16" rx="3" fill="#67cfcd"/>
+    <text x="64" y="265" fill="#d2dfea" font-size="18">Launch to menu</text>
+    <rect x="250" y="251" width="16" height="16" rx="3" fill="#f3c379"/>
+    <text x="278" y="265" fill="#d2dfea" font-size="18">Menu to player</text>
+    <text x="924" y="265" fill="#bbcddd" font-size="18" text-anchor="end">Two launches per version  ·  Performance 3.0</text>
   </g>
 </svg>

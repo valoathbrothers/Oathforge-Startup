@@ -12,6 +12,146 @@ using UnityEngine;
 
 namespace Oathforge
 {
+    // Install once, then query the live dependency records immediately before each
+    // shortcut. Rebuilding an AccessTools wrapper is not required to patch its callees.
+    // On this pinned HarmonyX, a removed patch can leave a record with zero owners.
+    // Retire on that record too. Never cache a successful ownership check.
+    internal sealed class MetadataWatch
+    {
+        private const BindingFlags Instance=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance;
+        private readonly MethodBase[] sites;
+        private bool retired,checking;
+
+        private MetadataWatch(List<MethodBase> methods)
+        {
+            var unique=new List<MethodBase>(methods.Count);
+            foreach(var m in methods)if(!unique.Contains(m))unique.Add(m);
+            sites=unique.ToArray();
+        }
+        private static MetadataWatch Observe(List<MethodBase> methods)
+        {
+            var watch=new MetadataWatch(methods);
+            return watch.Clear()?watch:null;
+        }
+        internal bool Clear()
+        {
+            if(retired || checking)return false;
+            checking=true;
+            try
+            {
+                for(int i=0;i<sites.Length;++i)
+                {
+                    if(sites[i]!=null && Harmony.GetPatchInfo(sites[i])==null)continue;
+                    retired=true;
+                    return false;
+                }
+                return true;
+            }
+            catch(Exception){retired=true;return false;}
+            finally{checking=false;}
+        }
+
+        private static void Dispatch(List<MethodBase> sites,Type root,Type runtime,string name,params Type[] signature)
+        {
+            sites.Add(root.GetMethod(name,Instance,null,signature,null));
+            sites.Add(runtime.GetMethod(name,Instance,null,signature,null));
+        }
+        internal static MetadataWatch Members(bool field)
+        {
+            try
+            {
+                var sites=new List<MethodBase>();
+                var runtime=typeof(string).GetType();
+                Dispatch(sites,typeof(Type),runtime,field?"GetField":"GetMethod",typeof(string),typeof(BindingFlags));
+                if(!field)
+                {
+                    Dispatch(sites,typeof(Type),runtime,"GetMethodImpl",typeof(string),typeof(BindingFlags),
+                        typeof(Binder),typeof(CallingConventions),typeof(Type[]),typeof(ParameterModifier[]));
+                    // The overload with a generic parameter count exists on newer runtimes.
+                    foreach(var t in new[]{typeof(Type),runtime})
+                    {
+                        var extra=t.GetMethod("GetMethodImpl",Instance,null,new[]{typeof(string),typeof(int),
+                            typeof(BindingFlags),typeof(Binder),typeof(CallingConventions),typeof(Type[]),
+                            typeof(ParameterModifier[])},null);
+                        if(extra!=null)sites.Add(extra);
+                    }
+                }
+                Dispatch(sites,typeof(Type),runtime,"get_Assembly");
+                Dispatch(sites,typeof(Type),runtime,"get_ContainsGenericParameters");
+                Dispatch(sites,typeof(Assembly),typeof(string).Assembly.GetType(),"get_IsDynamic");
+                return Observe(sites);
+            }
+            catch(Exception){return null;}
+        }
+        // A patch on a concrete runtime override need not change the owner of
+        // Harmony's outer query. Keep separate guards for methods and attributes.
+        internal static MetadataWatch Discovery(bool attrs,Type actual)
+        {
+            try
+            {
+                if(actual==null || actual.Assembly!=typeof(object).Assembly)return null;
+                var sites=new List<MethodBase>();
+                if(attrs)
+                {
+                    if(!typeof(MethodInfo).IsAssignableFrom(actual))return null;
+                    Dispatch(sites,typeof(MemberInfo),actual,"GetCustomAttributes",typeof(bool));
+                    sites.Add(typeof(ICustomAttributeProvider).GetMethod("GetCustomAttributes",new[]{typeof(bool)}));
+                    Dispatch(sites,typeof(MemberInfo),actual,"get_DeclaringType");
+                    Dispatch(sites,typeof(MemberInfo),actual,"get_Module");
+                    Dispatch(sites,typeof(Module),typeof(object).Module.GetType(),"get_Assembly");
+                }
+                else
+                {
+                    if(actual!=typeof(object).GetType())return null;
+                    Dispatch(sites,typeof(Type),actual,"GetMethods",typeof(BindingFlags));
+                    Dispatch(sites,typeof(Type),actual,"get_Assembly");
+                }
+                Dispatch(sites,typeof(Assembly),typeof(object).Assembly.GetType(),"get_IsDynamic");
+                return Observe(sites);
+            }
+            catch(Exception){return null;}
+        }
+        internal static MetadataWatch Enumeration()
+        {
+            try
+            {
+                var sites=new List<MethodBase>();
+                var runtime=typeof(string).Assembly.GetType();
+                Dispatch(sites,typeof(Assembly),runtime,"GetTypes");
+                Dispatch(sites,typeof(Assembly),runtime,"get_IsDynamic");
+                Dispatch(sites,typeof(Assembly),runtime,"get_ReflectionOnly");
+                Dispatch(sites,typeof(Module),typeof(string).Module.GetType(),"GetTypes");
+                foreach(var t in new[]{typeof(Assembly),runtime})
+                {
+                    var internalRead=t.GetMethod("GetTypes",Instance,null,new[]{typeof(bool)},null);
+                    if(internalRead!=null)sites.Add(internalRead);
+                }
+                return Observe(sites);
+            }
+            catch(Exception){return null;}
+        }
+        internal static MetadataWatch Validation(MethodInfo any,MethodInfo predicate)
+        {
+            try
+            {
+                Func<IEnumerable<char>,Func<char,bool>,bool> expected=Enumerable.Any<char>;
+                if(!Equals(expected.Method,any))return null;
+                Func<IEnumerable<char>,char,bool> contains=Enumerable.Contains<char>;
+                Func<IEnumerable<char>,char,IEqualityComparer<char>,bool> compare=Enumerable.Contains<char>;
+                var sites=new List<MethodBase>{predicate,any,any.GetGenericMethodDefinition(),
+                    contains.Method,contains.Method.GetGenericMethodDefinition(),
+                    compare.Method,compare.Method.GetGenericMethodDefinition(),
+                    typeof(string).GetMethod("IndexOfAny",new[]{typeof(char[])}),
+                    typeof(string).GetMethod("IndexOfAny",new[]{typeof(char[]),typeof(int),typeof(int)})};
+                // Mono's Contains can dispatch straight to the array's ICollection<T>.
+                var array=typeof(Array).GetMethod("InternalArray__ICollection_Contains",Instance);
+                if(array!=null){sites.Add(array);sites.Add(array.MakeGenericMethod(typeof(char)));}
+                return Observe(sites);
+            }
+            catch(Exception){return null;}
+        }
+    }
+
     // Shared BepInEx and Harmony operations only. No plugin instances, setting
     // values, constructed generic methods, failed resolutions or patch plans.
     internal sealed class StartupMetadata : IDisposable
@@ -45,6 +185,7 @@ namespace Oathforge
         private FieldInfo menu;
         private MethodInfo validator, predicate, enumeration;
         private Func<char,bool> expected;
+        private MetadataWatch readFields,readMethods,readTypes,checkNames;
         private MethodBase installing;
         private BindingFlags flags=AccessTools.allDeclared;
         private int stored,fields,methods,settings,tagFields;
@@ -72,13 +213,15 @@ namespace Oathforge
         internal static FieldInfo GetField(Type type,string name,BindingFlags binding)
         {
             var self=Active;
-            if(self==null || !self.CanRead(type,name,binding))return type.GetField(name,binding);
+            if(self==null || self.readFields?.Clear()!=true || !self.CanRead(type,name,binding))
+                return type.GetField(name,binding);
             return (FieldInfo)self.Resolve(type,name,binding,true);
         }
         internal static MethodInfo GetMethod(Type type,string name,BindingFlags binding)
         {
             var self=Active;
-            if(self==null || !self.CanRead(type,name,binding))return type.GetMethod(name,binding);
+            if(self==null || self.readMethods?.Clear()!=true || !self.CanRead(type,name,binding))
+                return type.GetMethod(name,binding);
             return (MethodInfo)self.Resolve(type,name,binding,false);
         }
         internal bool CanRead(Type type,string name,BindingFlags binding)
@@ -91,7 +234,7 @@ namespace Oathforge
         internal static bool AnyInvalid(IEnumerable<char> chars,Func<char,bool> test,char[] invalid)
         {
             var self=Active;
-            if(self!=null && chars is string text && invalid!=null && test!=null)
+            if(self!=null && chars is string text && invalid!=null && test!=null && self.checkNames?.Clear()==true)
             {
                 if(self.expected==null && test.Method==self.predicate && test.GetInvocationList().Length==1)
                     self.expected=test;
@@ -125,11 +268,21 @@ namespace Oathforge
             timer.Start();
             Active=this;
             if(config)Attach(validator);
-            if(common && Free(Field) && Free(Method)){ Attach(field); Attach(method); }
+            if(common && Free(Field) && Free(Method))
+            {
+                readFields=MetadataWatch.Members(true);
+                readMethods=MetadataWatch.Members(false);
+                if(readFields!=null)Attach(field);
+                if(readMethods!=null)Attach(method);
+            }
             if(common && Free(StartupTypes.GetTypes))
             {
-                enumeration=typeof(AccessTools).GetMethod("GetTypesFromAssembly",new[]{typeof(Assembly)});
-                if(enumeration!=null && enumeration.ReturnType==typeof(Type[]))Attach(enumeration);
+                readTypes=MetadataWatch.Enumeration();
+                if(readTypes!=null)
+                {
+                    enumeration=typeof(AccessTools).GetMethod("GetTypesFromAssembly",new[]{typeof(Assembly)});
+                    if(enumeration!=null && enumeration.ReturnType==typeof(Type[]))Attach(enumeration);
+                }
             }
             return true;
         }
@@ -162,8 +315,10 @@ namespace Oathforge
                     m.Name=="Any" && m.IsGenericMethod && m.GetGenericArguments()[0]==typeof(char) && m.GetParameters().Length==2);
                 var target=body.SingleOrDefault(x=>x.opcode==OpCodes.Ldftn)?.operand as MethodInfo;
                 if(i<1 || body[i].blocks.Count!=0 || invalid==null || invalid.FieldType!=typeof(char[]) ||
-                   !invalid.IsStatic || !Free(target) || target.DeclaringType.DeclaringType!=typeof(ConfigDefinition) ||
-                   target.Name!="<CheckInvalidConfigChars>b__8_0" || !Free((MethodInfo)body[i].operand))return body;
+                   !invalid.IsStatic || target?.DeclaringType?.DeclaringType!=typeof(ConfigDefinition) ||
+                   target.Name!="<CheckInvalidConfigChars>b__8_0")return body;
+                self.checkNames=MetadataWatch.Validation((MethodInfo)body[i].operand,target);
+                if(self.checkNames==null)return body;
                 self.predicate=target;
                 var load=new CodeInstruction(OpCodes.Ldsfld,invalid);
                 load.labels.AddRange(body[i].labels);
@@ -186,7 +341,7 @@ namespace Oathforge
         internal static Type[] ReadTypes(Assembly assembly)
         {
             var current=Active;
-            return current==null ? assembly.GetTypes() : current.types.Read(assembly);
+            return current==null || current.readTypes?.Clear()!=true ? assembly.GetTypes() : current.types.Read(assembly);
         }
 
         internal IEnumerator UntilMenu()
@@ -196,7 +351,7 @@ namespace Oathforge
             {
                 try { if(menu.GetValue(null)!=null)break; }
                 catch(Exception){break;}
-                if(emitter!=null){emitter.Recheck();StartupHelpers.CheckEmitter();}
+                emitter?.Recheck();
                 yield return wait;
             }
             Dispose();
@@ -212,6 +367,8 @@ namespace Oathforge
             if(Active==this)Active=null;
             language?.Release();
             language=null;
+            readFields=readMethods=readTypes=checkNames=null;
+            expected=null;
             fieldNames.Clear();
             methodNames.Clear();
             types.Clear();

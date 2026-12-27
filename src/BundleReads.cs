@@ -22,14 +22,14 @@ namespace Oathforge
         private static bool syncReady,asyncReady;
         internal static bool CanRequest=>Active!=null && asyncReady && syncReady &&
             Clear(AsyncOuter,AsyncInner) && Clear(Outer,Inner);
+        private static readonly MethodInfo reader=typeof(BundleReads).GetMethod(nameof(Rewrite),
+            BindingFlags.NonPublic|BindingFlags.Static|BindingFlags.DeclaredOnly);
         private static bool Clear(MethodInfo outer,MethodInfo inner)
         {
             if(!Free(inner) || outer==null)return false;
-            var p=Harmony.GetPatchInfo(outer);
-            return p!=null && p.Transpilers.Count==1 && p.Transpilers[0].owner=="001.oathforge.config" &&
-                p.Prefixes.Count+p.Postfixes.Count+p.Finalizers.Count+p.ILManipulators.Count==0;
+            return AssetGuard.Own(Harmony.GetPatchInfo(outer),"001.oathforge.config",reader,false);
         }
-        private static bool Free(MethodInfo m)=>m!=null && m.IsStatic && !(Harmony.GetPatchInfo(m)?.Owners.Count>0);
+        private static bool Free(MethodInfo m)=>m!=null && m.IsStatic && StartupHelpers.Unmodified(m);
         private static void Attach(Harmony hook,Type bundle,string name,out MethodInfo outer,out MethodInfo inner)
         {
             outer=AccessTools.DeclaredMethod(bundle,name,new[]{typeof(Stream)});

@@ -32,6 +32,7 @@ namespace Oathforge
             call.opcode=OpCodes.Call;
             call.operand=typeof(ConstructorSaves).GetMethod(nameof(Write),BindingFlags.NonPublic|BindingFlags.Static);
             Matched=true;
+            MenuNotifications.Rewrite(body);
             return body;
         }
 

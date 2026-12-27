@@ -18,7 +18,7 @@ namespace Oathforge
     internal sealed partial class MenuComments : IDisposable
     {
         internal const string PluginId="vapok.mods.adventurebackpacks";
-        private const string Id="oathforge.startup.menucomments";
+        internal const string Id="oathforge.startup.menucomments";
         [ThreadStatic] private static MenuComments current;
         private static readonly MethodInfo save=AccessTools.DeclaredMethod(typeof(ConfigFile),"Save",Type.EmptyTypes);
         private static readonly MethodBase[] methods=FindFormatters();
@@ -52,8 +52,7 @@ namespace Oathforge
         internal static MenuComments Install(ManualLogSource log,bool group)
         {
             if(!Chainloader.PluginInfos.TryGetValue(PluginId,out var info) || info.Instance==null ||
-               info.Instance.GetType().Module.ModuleVersionId!=new Guid("b564285b-f97a-48ae-9e19-7f1ecc86165d") ||
-               info.Metadata.Version.ToString()!="2.4.12")return null;
+               !BackpackEffects.Supported(info.Metadata?.Version,info.Instance.GetType().Module.ModuleVersionId))return null;
             var file=info.Instance.Config;
             string path=Path.Combine(Paths.ConfigPath,PluginId+".cfg");
             if(!string.Equals(path,file.ConfigFilePath,StringComparison.OrdinalIgnoreCase) || !File.Exists(path))return null;
@@ -96,7 +95,11 @@ namespace Oathforge
                 Harmony.GetPatchInfo(method)?.Owners.Count>0)return;
             if(!(Harmony.GetPatchInfo(change)?.Owners.Count>0))
                 hook.Patch(change,transpiler:new HarmonyMethod(typeof(ConstructorSaves),nameof(ConstructorSaves.Rewrite)));
-            if(ConstructorSaves.Matched && OwnChange(Harmony.GetPatchInfo(change)))binder=method;
+            if(ConstructorSaves.Matched && OwnChange(Harmony.GetPatchInfo(change)))
+            {
+                binder=method;
+                MenuNotifications.Enable();
+            }
         }
 
         internal static bool CanJoin(ConfigFile candidate,ConfigEntryBase entry)
@@ -107,11 +110,9 @@ namespace Oathforge
             try
             {
                 // Exclude changed and detached entries. Wait for one successful write.
-                if((c.external!=null && (!(c.external.GetValue(null) is IList externalBags) || externalBags.Count!=0)) ||
-                   !ConstructorSaves.IsNewBinding(candidate,entry,c.file) ||
+                if(!c.InGroup() || !ConstructorSaves.IsNewBinding(candidate,entry,c.file) ||
                    !ConstructorSaves.FromOwner(null,null,null,false,c.binder) ||
-                   !Compatible(true) || !OwnChange(Harmony.GetPatchInfo(change)) ||
-                   Harmony.GetPatchInfo(c.binder)?.Owners.Count>0)return false;
+                   !c.Eligible())return false;
                 // Keep a sharing violation at its original point, before the
                 // loader inserts the key. Never create, truncate or write here.
                 if(!c.Accessible())return false;
@@ -125,21 +126,10 @@ namespace Oathforge
         {
             if(save==null || methods.Any(m=>m==null || Harmony.GetPatchInfo(m)?.Owners.Count>0))return false;
             var patches=Harmony.GetPatchInfo(save);
-            if(patches==null)return !attached;
-            if(patches.Postfixes.Count!=0 || patches.ILManipulators.Count!=0)return false;
-            foreach(var p in patches.Prefixes)
-            {
-                if(p.owner==RegistrationWrites.Id+".itemsettings" && p.PatchMethod.DeclaringType==typeof(RegistrationWrites)
-                    && p.PatchMethod.Name=="BeforeSave")continue;
-                if(attached && p.owner==Id && p.PatchMethod.DeclaringType==typeof(MenuComments) && p.PatchMethod.Name==nameof(Begin))continue;
-                return false;
-            }
-            if(!attached)return patches.Transpilers.Count==0 && patches.Finalizers.Count==0;
-            return patches.Transpilers.Count==1 && patches.Transpilers[0].owner==Id &&
-                patches.Transpilers[0].PatchMethod.DeclaringType==typeof(Descriptions) &&
-                patches.Finalizers.Count==1 && patches.Finalizers[0].owner==Id &&
-                patches.Finalizers[0].PatchMethod.DeclaringType==typeof(MenuComments);
+            return StartupHelpers.ConfigHooks(patches,true,attached,patches!=null && patches.Postfixes.Count!=0);
         }
+        internal static bool Attached=>current!=null;
+        internal static bool ChecksReload=>current!=null && current.factory!=null;
         internal bool Attach()
         {
             if(current!=null || Descriptions.Active!=null || !Compatible(false))return false;
@@ -187,19 +177,23 @@ namespace Oathforge
         }
         internal IEnumerator UntilMenu()
         {
-            var timer=Stopwatch.StartNew();
-            var wait=new WaitForSecondsRealtime(.25f);
-            while(hook!=null && timer.Elapsed.TotalSeconds<40)
+            try
             {
-                try {if(menu.GetValue(null)!=null)break;}
-                catch(Exception){break;}
-                yield return wait;
+                var timer=Stopwatch.StartNew();
+                var wait=new WaitForSecondsRealtime(.25f);
+                while(hook!=null && timer.Elapsed.TotalSeconds<40)
+                {
+                    try {if(menu.GetValue(null)!=null)break;}
+                    catch(Exception){break;}
+                    yield return wait;
+                }
             }
-            Dispose();
+            finally { Dispose(); }
         }
         internal static void End(){current?.Dispose();}
         public void Dispose()
         {
+            string notifications=current==this ? MenuNotifications.Stop() : "";
             if(current==this)FinishGroup();
             if(current==this)current=null;
             if(ReferenceEquals(Descriptions.Active,cache))Descriptions.Active=null;
@@ -210,7 +204,9 @@ namespace Oathforge
             catch(Exception e){log?.LogWarning("Comment cleanup failed. "+e.GetBaseException().Message);}
             log?.LogInfo("Menu comments writes="+Writes+" errors="+Errors+" reused="+Hits+
                 " captured="+cache.NewRows+" normal="+cache.Bypassed+" writeMs="+ticks*1000/Stopwatch.Frequency+
-                " constructors="+Joined+" deferred="+Deferred+" extraFlushes="+ExtraFlushes);
+                " constructors="+Joined+" deferred="+Deferred+" extraFlushes="+ExtraFlushes+
+                " effectGroups="+effectGroups+" effectDeferred="+effectDeferred+" effectWrites="+effectWrites+
+                " effectMs="+effectTicks*1000/Stopwatch.Frequency+notifications);
             cache.Clear();
         }
     }

@@ -21,6 +21,8 @@ namespace Oathforge
         [ThreadStatic] private static CompatibilityInput current;
         private static readonly MethodInfo ReadAll=typeof(File).GetMethod("ReadAllBytes",new[]{typeof(string)});
         private static readonly ConstructorInfo Bytes=typeof(MemoryStream).GetConstructor(new[]{typeof(byte[])});
+        private static readonly MethodInfo rewriteMethod=typeof(CompatibilityInput).GetMethod(nameof(Rewrite),
+            BindingFlags.Static|BindingFlags.NonPublic);
         private static readonly Version Maximum=new Version(2,0,0,0);
         private readonly MethodInfo target;
         private readonly Reader expected;
@@ -34,7 +36,7 @@ namespace Oathforge
             this.expected=expected;
             root=folder+Path.DirectorySeparatorChar;
         }
-        private static bool Free(MethodBase m)=>m!=null && !(Harmony.GetPatchInfo(m)?.Owners.Count>0);
+        private static bool Free(MethodBase m)=>m!=null && Harmony.GetPatchInfo(m)==null;
         internal static void Install(Harmony hook,ManualLogSource log)
         {
             if(current!=null || hook.Id!="001.oathforge.config" || Environment.OSVersion.Platform!=PlatformID.Win32NT ||
@@ -95,11 +97,9 @@ namespace Oathforge
         {
             if(string.IsNullOrEmpty(path) || string.IsNullOrEmpty(root) || !path.StartsWith(root,StringComparison.OrdinalIgnoreCase) ||
                !path.EndsWith(".dll",StringComparison.OrdinalIgnoreCase) || path.Length>240 ||
+               ResourcePolicy.RestrictedPackage(path,root) ||
                !string.Equals(Path.GetFullPath(path),path,StringComparison.Ordinal))return false;
-            var name=Path.GetFileNameWithoutExtension(path);
-            return !name.StartsWith("RtD",StringComparison.OrdinalIgnoreCase) &&
-                !ResourcePolicy.Restricted(name,typeof(CompatibilityInput).Module.ModuleVersionId) &&
-                IndexSafety.IsPlain(path) && IndexSafety.LocalDirectory(Path.GetDirectoryName(path));
+            return IndexSafety.IsPlain(path) && IndexSafety.LocalDirectory(Path.GetDirectoryName(path));
         }
         private static byte[] Input(string path,Reader parameters,out Stream source)
         {
@@ -110,7 +110,9 @@ namespace Oathforge
                 FileStream file=null;
                 try
                 {
-                    if(Safe(parameters) && Allowed(path,c.root) && new FileInfo(path).Length>=1024*1024)
+                    if(Free(ReadAll) && Free(Bytes) && Safe(parameters) &&
+                       AssetGuard.Own(Harmony.GetPatchInfo(c.target),"001.oathforge.config",rewriteMethod,false) &&
+                       Allowed(path,c.root) && new FileInfo(path).Length>=1024*1024)
                     {
                         file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,16384,FileOptions.RandomAccess);
                         if(file.Length<int.MaxValue && Modern(file))

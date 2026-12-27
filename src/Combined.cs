@@ -17,48 +17,52 @@ namespace Oathforge
         private static MethodInfo[] lastMethods;
         private static bool stableOrder,unstableOrder;
         private static HashSet<MethodInfo> emptyMethods;
+        private static MetadataWatch methodDiscovery,attributeDiscovery;
+        private static Type attributeRuntime;
+        [ThreadStatic] private static MethodBase installingDiscovery;
+        [ThreadStatic] private static string registeringId;
+        private static int discoveryState;
+        private static bool DiscoveryOwner(MethodBase original,string owner,bool installing)
+        {
+            try
+            {
+                if(original==null || string.IsNullOrEmpty(owner))return false;
+                var edit=AccessTools.DeclaredMethod(typeof(StartupHelpers),nameof(UseDiscovery));
+                return edit!=null && AssetGuard.Own(Harmony.GetPatchInfo(original),owner,edit,installing);
+            }
+            catch(Exception){return false;}
+        }
+        private static void ForgetDiscovery()
+        {
+            lastClass=null;lastMethods=null;emptyMethods=null;
+            methodDiscovery=null;attributeDiscovery=null;attributeRuntime=null;
+            stableOrder=unstableOrder=false;
+        }
 
         // The three-argument MonoMod wrapper just boxes an opcode into a two-slot
         // array before invoking the emitter we already validated. Use that same
         // implementation before packing, only for the original generator.
-        private static Func<ILGenerator,OpCode,object,bool> fastEmit;
-        private static MethodInfo typedTarget;
-        private static Type typedGenerator;
         private static int typedEmits;
         private static void InstallEmitter(Harmony hook)
         {
-            try{
+            var emitter=PatchEmission.Current;
+            if(emitter==null)return;
+            try
+            {
                 var shim=typeof(MonoMod.Utils.ReflectionHelper).Module.GetType("MonoMod.Utils.Cil.ILGeneratorShimExt",true);
                 var target=AccessTools.DeclaredMethod(shim,"DynEmit",new[]{typeof(ILGenerator),typeof(OpCode),typeof(object)});
-                var type=typeof(StartupHelpers).Assembly.GetType("Oathforge.PatchEmission",true);
-                var active=AccessTools.DeclaredField(type,"active").GetValue(null);
-                if(active==null || !Unmodified(target) || target.ReturnType!=typeof(object) ||
+                if(!Unmodified(target) || target.ReturnType!=typeof(object) ||
                    target.GetMethodBody().GetILAsByteArray().Length!=26)return;
-                var inner=(MethodInfo)AccessTools.DeclaredField(type,"emit").GetValue(active);
-                var info=Harmony.GetPatchInfo(inner);
-                if(info==null || info.Owners.Count!=1 || info.Owners[0]!=hook.Id ||
-                   info.Prefixes.Count!=1 || info.Prefixes[0].PatchMethod.Name!="BeforeEmit")return;
-                typedGenerator=(Type)AccessTools.DeclaredField(type,"generator").GetValue(active);
-                var call=(Func<ILGenerator,OpCode,object,bool>)Delegate.CreateDelegate(
-                    typeof(Func<ILGenerator,OpCode,object,bool>),active,AccessTools.DeclaredMethod(type,"Emit"));
-                hook.Patch(target,prefix:new HarmonyMethod(typeof(StartupHelpers),"EmitTyped"));
-                typedTarget=target;fastEmit=call;CheckEmitter();
-            }catch(Exception){fastEmit=null;}
-        }
-        internal static void CheckEmitter()
-        {
-            if(fastEmit==null)return;
-            try{
-                var p=Harmony.GetPatchInfo(typedTarget);
-                if(p!=null && p.Prefixes.Count==1 && p.Prefixes[0].PatchMethod.DeclaringType==typeof(StartupHelpers) &&
-                   p.Postfixes.Count==0 && p.Transpilers.Count==0 && p.Finalizers.Count==0 && p.ILManipulators.Count==0)return;
-            }catch(Exception){}
-            fastEmit=null;
+                var prefix=AccessTools.DeclaredMethod(typeof(StartupHelpers),nameof(EmitTyped));
+                hook.Patch(target,prefix:new HarmonyMethod(prefix));
+                emitter.AttachOuter(target,prefix);
+            }
+            catch(Exception){emitter.RetireDispatch();}
         }
         private static bool EmitTyped(ILGenerator __0,OpCode __1,object __2,ref object __result)
         {
-            if(fastEmit==null || loader!=Thread.CurrentThread || __0==null ||
-               __0.GetType()!=typedGenerator || !fastEmit(__0,__1,__2))return true;
+            var state=PatchEmission.Current;
+            if(state==null || loader!=Thread.CurrentThread || !state.TryTyped(__0,__1,__2))return true;
             ++typedEmits;__result=null;return false;
         }
 
@@ -104,14 +108,37 @@ namespace Oathforge
                     "<GetPatchMethod>b__0",new[]{typeof(MethodInfo)});
                 if(!Unmodified(scan) || !Unmodified(check) || scan.ReturnType!=typeof(MethodInfo) ||
                    check.ReturnType!=typeof(bool))return;
-                emptyMethods=new HashSet<MethodInfo>();
+                ForgetDiscovery();
+                methodDiscovery=MetadataWatch.Discovery(false,typeof(object).GetType());
+                attributeRuntime=check.GetType();
+                attributeDiscovery=MetadataWatch.Discovery(true,attributeRuntime);
+                discoveryState=(methodDiscovery!=null?1:0)|(attributeDiscovery!=null?2:0);
+                registeringId=hook.Id;
                 var patch=new HarmonyMethod(typeof(StartupHelpers),"UseDiscovery");
-                hook.Patch(scan,transpiler:patch);
-                hook.Patch(check,transpiler:patch);
-            }catch(Exception){lastClass=null;lastMethods=null;emptyMethods=null;}
+                if(methodDiscovery!=null){
+                    installingDiscovery=scan;
+                    hook.Patch(scan,transpiler:patch);
+                    installingDiscovery=null;
+                    if(!DiscoveryOwner(scan,hook.Id,false))methodDiscovery=null;
+                    else discoveryState|=4;
+                }
+                if(attributeDiscovery!=null && Unmodified(check)){
+                    emptyMethods=new HashSet<MethodInfo>();
+                    installingDiscovery=check;
+                    hook.Patch(check,transpiler:patch);
+                    installingDiscovery=null;
+                    if(!DiscoveryOwner(check,hook.Id,false))attributeDiscovery=null;
+                    else discoveryState|=8;
+                }
+            }catch(Exception){ForgetDiscovery();discoveryState|=64;}
+            finally{installingDiscovery=null;registeringId=null;}
         }
-        private static IEnumerable<CodeInstruction> UseDiscovery(IEnumerable<CodeInstruction> instructions)
+        private static IEnumerable<CodeInstruction> UseDiscovery(IEnumerable<CodeInstruction> instructions,MethodBase original)
         {
+            // Only the initial verified wrapper may reuse a shared array. A
+            // later regeneration, even after a removal, gets the native read.
+            if(installingDiscovery==null || !Equals(installingDiscovery,original) ||
+               loader!=Thread.CurrentThread || !DiscoveryOwner(original,registeringId,true))return instructions;
             var code=new List<CodeInstruction>(instructions);
             var methods=typeof(Type).GetMethod("GetMethods",new[]{typeof(BindingFlags)});
             var attrs=typeof(MemberInfo).GetMethod("GetCustomAttributes",new[]{typeof(bool)});
@@ -122,6 +149,7 @@ namespace Oathforge
                 hit=i;
             }
             if(hit>=0){
+                discoveryState|=Equals(code[hit].operand,methods)?16:32;
                 code[hit].opcode=OpCodes.Call;
                 code[hit].operand=AccessTools.DeclaredMethod(typeof(StartupHelpers),
                     Equals(code[hit].operand,methods)?"ClassMethods":"AttributesOf");
@@ -130,8 +158,10 @@ namespace Oathforge
         }
         internal static MethodInfo[] ClassMethods(Type type,BindingFlags flags)
         {
-            if(loader!=Thread.CurrentThread || emptyMethods==null || type==null ||
-               type.GetType()!=typeof(object).GetType() || type.Assembly.IsDynamic)return type.GetMethods(flags);
+            var guard=methodDiscovery;
+            if(loader!=Thread.CurrentThread || guard==null || type==null ||
+               type.GetType()!=typeof(object).GetType() || !guard.Clear() ||
+               type.Assembly.IsDynamic)return type.GetMethods(flags);
             if(ReferenceEquals(lastClass,type) && flags==lastFlags && lastMethods!=null){
                 if(stableOrder){++methodHits;return lastMethods;}
                 var second=type.GetMethods(flags);
@@ -142,6 +172,7 @@ namespace Oathforge
                 return second;
             }
             var found=type.GetMethods(flags);
+            if(found==null || guard!=methodDiscovery || !guard.Clear())return found;
             stableOrder=unstableOrder=false;
             lastClass=type;lastFlags=flags;lastMethods=found;
             return found;
@@ -155,12 +186,15 @@ namespace Oathforge
         internal static object[] AttributesOf(MemberInfo member,bool inherit)
         {
             var method=member as MethodInfo;
+            var guard=attributeDiscovery;
             if(!inherit || method==null || emptyMethods==null || loader!=Thread.CurrentThread ||
-               method.GetType().Assembly!=typeof(object).Assembly || method.DeclaringType==null ||
-               method.Module.Assembly.IsDynamic)return member.GetCustomAttributes(inherit);
+               guard==null || method.GetType()!=attributeRuntime || !guard.Clear() ||
+               method.DeclaringType==null || method.Module.Assembly.IsDynamic)
+                return member.GetCustomAttributes(inherit);
             if(emptyMethods.Contains(method)){++emptyHits;return Array.Empty<object>();}
             var found=method.GetCustomAttributes(true);
-            if(found.Length==0 && emptyMethods.Count<8192)emptyMethods.Add(method);
+            if(found!=null && found.Length==0 && guard==attributeDiscovery && guard.Clear() &&
+               emptyMethods!=null && emptyMethods.Count<8192)emptyMethods.Add(method);
             return found;
         }
 

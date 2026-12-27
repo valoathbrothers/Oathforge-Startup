@@ -67,6 +67,15 @@ namespace Oathforge
                 .Where(info.ContainsKey).ToArray();
             return new ReadSchedule(info,files,sorted);
         }
+        // The early translation lookup can expose a wait on the following
+        // asset. Only overlap the existing read with the reviewed predecessor.
+        internal bool BeforeDragonlands(IEnumerable<string> live)
+        {
+            const string first="ishid4.mods.betterarchery",second="M2Valheim.Dragonlands";
+            return Before(live,new[]{first,second},new[]{"2.0.5","1.1.2"}) &&
+                Info[first].Metadata.Name=="Better Archery" && Info[second].Metadata.Name=="Dragonlands" &&
+                !Info[second].Dependencies.Any();
+        }
         // BepInEx emits Loading before it creates or inserts the next plugin.
         internal bool Before(IEnumerable<string> live,string[] ids,string[] versions)
         {

@@ -19,6 +19,7 @@ namespace Oathforge
         private ReadGroup group;
         private string[] windows,prefix;
         private MethodInfo library;
+        private ReadPredecessors proof;
         private int position,submitted,finished,claimed,discarded;
         private long waiting;
         private readonly List<Ticket> pending=new List<Ticket>();
@@ -38,7 +39,7 @@ namespace Oathforge
             active=null;
             if(s?.group!=null)s.Close("end");
         }
-        private static bool Free(MethodBase method)=>method!=null && !(Harmony.GetPatchInfo(method)?.Owners.Count>0);
+        private static bool Free(MethodBase method)=>StartupHelpers.Unmodified(method);
         internal static void Enter(string window)
         {
             var s=active;
@@ -50,7 +51,8 @@ namespace Oathforge
                     if(s.pending.Any(t=>t.read.Index==s.position)){s.Close("unused");return;}
                     s.position++;
                     if(s.position==s.windows.Length){s.Close("complete");return;}
-                    if(window!=s.windows[s.position] || !s.PrefixMatches(0))s.Close("order");
+                    if(window!=s.windows[s.position] || !s.PrefixMatches(0) || s.proof==null ||
+                       !s.proof.Arrived(s.position) || !StreamSuite.Clear())s.Close("order");
                     return;
                 }
                 if(ReadGroup.IsStart(window))s.Open(window);
@@ -71,6 +73,9 @@ namespace Oathforge
             var plan=ReadSchedule.Create(TypeLoader.LoadAssemblyCache<PluginInfo>("chainloader"),root,Paths.ProcessName);
             var next=ReadGroup.Select(window,plan,Chainloader.PluginInfos.Keys,root,out windows);
             if(next==null)return;
+            var verified=ReadPredecessors.Check(plan,root,next.Ids);
+            if(verified==null)return;
+            proof=verified;
             group=next;
             prefix=Chainloader.PluginInfos.Keys.Concat(group.Ids).ToArray();
             var loaded=AppDomain.CurrentDomain.GetAssemblies();
@@ -114,7 +119,7 @@ namespace Oathforge
         private void Close(string reason)
         {
             var closing=group;
-            group=null;
+            group=null;proof=null;
             if(closing==null)return;
             foreach(var t in pending)
             {

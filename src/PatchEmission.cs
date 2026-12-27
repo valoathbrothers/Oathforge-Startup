@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -10,8 +11,67 @@ using Helpers=MonoMod.Utils.Extensions;
 
 namespace Oathforge
 {
+    // Valid only on the pinned HarmonyX build. The manager owns one live
+    // PatchInfo per target. Normal edits replace arrays *before* rebuilding the
+    // wrapper. Watch those objects, not a copied list of owner names. A new
+    // registration by the same owner must still invalidate the old proof.
+    internal sealed class EmissionTicket
+    {
+        private readonly MethodInfo site,original;
+        private readonly PatchInfo info;
+        private readonly Patch[] before,after,edits,errors,il,sole;
+        private readonly Patch registration;
+
+        private EmissionTicket(MethodInfo target,PatchInfo live,bool edit)
+        {
+            site=target;info=live;
+            before=Volatile.Read(ref live.prefixes);
+            after=Volatile.Read(ref live.postfixes);
+            edits=Volatile.Read(ref live.transpilers);
+            errors=Volatile.Read(ref live.finalizers);
+            il=Volatile.Read(ref live.ilmanipulators);
+            sole=edit?edits:before;
+            if(sole!=null && sole.Length==1)
+            {
+                registration=sole[0];
+                original=registration?.PatchMethod;
+            }
+        }
+
+        internal static EmissionTicket Capture(MethodInfo target,MethodInfo expected,string owner,bool edit)
+        {
+            try
+            {
+                if(target==null || expected==null || string.IsNullOrEmpty(owner))return null;
+                var live=HarmonyLib.Public.Patching.PatchManager.GetPatchInfo(target);
+                if(live==null)return null;
+                var t=new EmissionTicket(target,live,edit);
+                var p=t.registration;
+                if(p==null || p.owner!=owner || !Equals(t.original,expected) ||
+                    p.priority!=Priority.Normal || p.before.Length!=0 || p.after.Length!=0 || p.wrapTryCatch ||
+                    t.before.Length!=(edit?0:1) || t.edits.Length!=(edit?1:0) ||
+                    t.after.Length!=0 || t.errors.Length!=0 || t.il.Length!=0)return null;
+                return t.Current()?t:null;
+            }
+            catch(Exception){return null;}
+        }
+
+        internal bool Live()
+        {
+            return ReferenceEquals(before,Volatile.Read(ref info.prefixes)) &&
+                ReferenceEquals(after,Volatile.Read(ref info.postfixes)) &&
+                ReferenceEquals(edits,Volatile.Read(ref info.transpilers)) &&
+                ReferenceEquals(errors,Volatile.Read(ref info.finalizers)) &&
+                ReferenceEquals(il,Volatile.Read(ref info.ilmanipulators)) &&
+                ReferenceEquals(registration,Volatile.Read(ref sole[0])) &&
+                ReferenceEquals(original,registration.PatchMethod);
+        }
+        internal bool Current()=>ReferenceEquals(info,HarmonyLib.Public.Patching.PatchManager.GetPatchInfo(site)) && Live();
+    }
+
     // Short-lived helpers for the staged MonoMod version. No caching of methods,
-    // operands, dynamic code, patch lists or decisions about callback order.
+    // operands, dynamic code or decisions about callback order. Only our three
+    // active registration records are observed during this window.
     internal sealed class PatchEmission
     {
         [ThreadStatic] private static PatchEmission active;
@@ -88,8 +148,10 @@ namespace Oathforge
             var state=new PatchEmission(hook.Id);
             if(!state.Check())return null;
             // Keep the native path for installation and removal.
-            hook.Patch(state.emit,prefix:new HarmonyMethod(typeof(PatchEmission),nameof(BeforeEmit)));
-            hook.Patch(state.fix,transpiler:new HarmonyMethod(typeof(PatchEmission),nameof(Rewrite)));
+            var prefix=AccessTools.DeclaredMethod(typeof(PatchEmission),nameof(BeforeEmit));
+            hook.Patch(state.emit,prefix:new HarmonyMethod(prefix));
+            state.inner=EmissionTicket.Capture(state.emit,prefix,state.owner,false);
+            state.branch=AttachBranches(hook,state.fix);
             active=state;
             StartupHelpers.StartNames(hook);
             try {state.order=PatchOrder.Install(hook);}
@@ -103,17 +165,56 @@ namespace Oathforge
             state.Recheck();
             return state;
         }
-        private bool Owned(MethodInfo method)
+        private EmissionTicket inner,outer,branch;
+        internal static PatchEmission Current=>active;
+        internal void AttachOuter(MethodInfo site,MethodInfo prefix)
         {
-            var info=Harmony.GetPatchInfo(method);
-            return info!=null && info.Owners.Count==1 && info.Owners.Contains(owner);
+            outer=EmissionTicket.Capture(site,prefix,owner,false);
+            if(outer==null || !DispatchReady(true))RetireDispatch();
+        }
+        internal void RetireDispatch(){inner=null;outer=null;}
+        // Both entry points must defer. A foreign prefix can already have
+        // supplied a result even though our own prefix is still called.
+        private bool DispatchReady(bool boundary=false)
+        {
+            if(inner==null)return false;
+            try
+            {
+                if(boundary)
+                {
+                    if(inner.Current() && (outer==null || outer.Current()))return true;
+                }
+                else if(inner.Live() && (outer==null || outer.Live()))return true;
+            }
+            catch(Exception){}
+            RetireDispatch();
+            return false;
+        }
+        internal bool TryTyped(ILGenerator g,OpCode op,object operand)
+        {
+            return outer!=null && g!=null && g.GetType()==generator && DispatchReady() && Emit(g,op,operand);
+        }
+        private bool BranchReady(MethodInfo helper)
+        {
+            if(branch==null)return false;
+            try
+            {
+                if(branch.Live() && HarmonyLib.Public.Patching.PatchManager.GetPatchInfo(helper)==null)return true;
+            }
+            catch(Exception){}
+            branch=null;
+            return false;
         }
         internal void Recheck()
         {
+            StartupHelpers.VerifyFieldNames();
             if(active!=this)return;
-            try { order?.Check(); lookups?.Check(); originals?.Check(); imports?.Check(); if(Owned(emit) && Owned(fix) && Free(wide) && Free(small))return; }
+            try { order?.Check(); lookups?.Check(); originals?.Check(); imports?.Check(); }
+            catch(Exception){Stop();return;}
+            DispatchReady(true);
+            try { if(branch!=null && branch.Current() && Free(wide) && Free(small))return; }
             catch(Exception){}
-            Stop();
+            branch=null;
         }
         internal void Stop(){if(active==this){imports?.Stop();originals?.Stop();lookups?.Stop();order?.Stop();StartupHelpers.EndNames();active=null;}}
 
@@ -123,7 +224,7 @@ namespace Oathforge
         private static bool BeforeEmit(ILGenerator __0,object[] __1,ref object __result)
         {
             var a=active;
-            if(a==null)return true;
+            if(a==null || !a.DispatchReady())return true;
             if(__0==null || __0.GetType()!=a.generator || __1==null || __1.Length!=2 ||
                !(__1[0] is OpCode op) || !a.Emit(__0,op,__1[1])){++a.Regular;return true;}
             ++a.Direct;
@@ -160,18 +261,49 @@ namespace Oathforge
         {
             var a=active;
             int key=(byte)op.Code;
-            if(a!=null && a.paired[key]){++a.Branches;return a.longs[key];}
+            if(a!=null && a.paired[key] && a.BranchReady(a.wide)){++a.Branches;return a.longs[key];}
             return Helpers.ToLongOp(op);
         }
         internal static CilOp Short(CilOp op)
         {
             var a=active;
             int key=(byte)op.Code;
-            if(a!=null && a.paired[key]){++a.Branches;return a.shorts[key];}
+            if(a!=null && a.paired[key] && a.BranchReady(a.small)){++a.Branches;return a.shorts[key];}
             return Helpers.ToShortOp(op);
         }
-        private static IEnumerable<CodeInstruction> Rewrite(IEnumerable<CodeInstruction> instructions)
+        // A later transpiler must see MonoMod's call sites, even if ours is
+        // ordered before it. Only rewrite the original registration on its own
+        // installing thread. Never repeat the substitution during a rebuild.
+        [ThreadStatic] private static BranchInstall opening;
+        private sealed class BranchInstall
         {
+            internal string Owner;
+            internal MethodInfo Target,Edit;
+            internal bool Changed;
+        }
+        private static EmissionTicket AttachBranches(Harmony hook,MethodInfo target)
+        {
+            if(opening!=null || !Free(target))return null;
+            var edit=AccessTools.DeclaredMethod(typeof(PatchEmission),nameof(Rewrite));
+            var w=new BranchInstall{Owner=hook.Id,Target=target,Edit=edit};
+            try
+            {
+                opening=w;
+                hook.Patch(target,transpiler:new HarmonyMethod(edit));
+            }
+            finally{opening=null;}
+            return w.Changed?EmissionTicket.Capture(target,edit,w.Owner,true):null;
+        }
+        private static IEnumerable<CodeInstruction> Rewrite(IEnumerable<CodeInstruction> instructions,MethodBase original)
+        {
+            var w=opening;
+            if(w==null || !Equals(w.Target,original))return instructions;
+            opening=null;
+            try
+            {
+                if(!AssetGuard.Own(Harmony.GetPatchInfo(original),w.Owner,w.Edit,true))return instructions;
+            }
+            catch(Exception){return instructions;}
             var body=new List<CodeInstruction>(instructions);
             var toLong=AccessTools.DeclaredMethod(typeof(Helpers),"ToLongOp",new[]{typeof(CilOp)});
             var toShort=AccessTools.DeclaredMethod(typeof(Helpers),"ToShortOp",new[]{typeof(CilOp)});
@@ -179,8 +311,12 @@ namespace Oathforge
             var s=body.FindAll(x=>x.Calls(toShort));
             if(l.Count==1 && s.Count==1)
             {
-                l[0].operand=AccessTools.DeclaredMethod(typeof(PatchEmission),nameof(Long));
-                s[0].operand=AccessTools.DeclaredMethod(typeof(PatchEmission),nameof(Short));
+                var wide=AccessTools.DeclaredMethod(typeof(PatchEmission),nameof(Long));
+                var small=AccessTools.DeclaredMethod(typeof(PatchEmission),nameof(Short));
+                if(wide==null || small==null)return body;
+                l[0].operand=wide;
+                s[0].operand=small;
+                w.Changed=true;
             }
             return body;
         }

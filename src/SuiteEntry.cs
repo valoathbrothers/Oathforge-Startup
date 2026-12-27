@@ -48,7 +48,12 @@ namespace Oathforge
         internal const string Earlier="[Dragonlands 1.1.2] (M2Valheim.Dragonlands)";
         internal static string[] PathsFor(Dictionary<string,CachedAssembly<PluginInfo>> cache,
                                           IEnumerable<string> live,string root,string process,bool earlier=false)
+            =>PathsFor(cache,live,root,process,earlier,out _);
+        internal static string[] PathsFor(Dictionary<string,CachedAssembly<PluginInfo>> cache,
+                                          IEnumerable<string> live,string root,string process,bool earlier,
+                                          out ReadPredecessors dragon)
         {
+            dragon=null;
             var plan=ReadSchedule.Create(cache,root,process);
             if(plan==null)return null;
             var info=plan.Info;
@@ -64,7 +69,8 @@ namespace Oathforge
             {
                 var start=new[]{"M2Valheim.Dragonlands",Members[0].Id};
                 if(!plan.Before(live,start,new[]{"1.1.2",Members[0].Version}) ||
-                    info[start[0]].Metadata.Name!="Dragonlands" || info[start[0]].Dependencies.Any())return null;
+                    info[start[0]].Metadata.Name!="Dragonlands" || info[start[0]].Dependencies.Any() ||
+                    (dragon=ReadPredecessors.Check(plan,root,new[]{start[0]}))==null)return null;
                 live=live.Concat(start);
             }
             if(!Consecutive(sorted,live))return null;

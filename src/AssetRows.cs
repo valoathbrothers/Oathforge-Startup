@@ -12,6 +12,94 @@ using UnityEngine;
 
 namespace Oathforge
 {
+    internal static class AssetGuard
+    {
+        internal static bool Own(Patches info,string id,MethodInfo rewrite,bool installing)
+        {
+            if(info==null)return installing;
+            if(info.Prefixes.Count!=0 || info.Postfixes.Count!=0 || info.Finalizers.Count!=0 ||
+               info.ILManipulators.Count!=0)return false;
+            if(info.Transpilers.Count==0)return installing;
+            if(info.Transpilers.Count!=1 || rewrite==null)return false;
+            var p=info.Transpilers[0];
+            return p!=null && p.owner==id && p.PatchMethod==rewrite && p.priority==400 &&
+                !p.wrapTryCatch && p.before?.Length==0 && p.after?.Length==0;
+        }
+        internal static MethodBase[] Inputs(IEnumerable<MethodBase> source)
+        {
+            var methods=new HashSet<MethodBase>();
+            foreach(var m in source)
+            {
+                if(m==null)return null;
+                methods.Add(m);
+                if(m is MethodInfo f && f.IsGenericMethod)methods.Add(f.GetGenericMethodDefinition());
+            }
+            return methods.ToArray();
+        }
+        internal static bool Clear(MethodBase[] methods,Func<MethodBase,bool> free)
+        {
+            if(methods==null || methods.Length==0 || free==null)return false;
+            try
+            {
+                foreach(var m in methods)if(m==null || !free(m))return false;
+                return true;
+            }
+            catch(Exception){return false;}
+        }
+
+        // Keep the exact original path, including name reads and the timing of
+        // IsValid, for every inactive or rejected call. Only clone a complete,
+        // exception-free body with all branch destinations inside the method.
+        internal static List<CodeInstruction> CopyBody(List<CodeInstruction> src,ILGenerator il)
+        {
+            if(il==null || src.Count==0 || src[src.Count-1].opcode!=OpCodes.Ret)return null;
+            var labels=new Dictionary<Label,Label>();
+            foreach(var op in src)
+            {
+                if(op.blocks.Count!=0)return null;
+                foreach(var label in op.labels)
+                {
+                    if(labels.ContainsKey(label))return null;
+                    labels.Add(label,il.DefineLabel());
+                }
+            }
+            var result=new List<CodeInstruction>(src.Count);
+            foreach(var op in src)
+            {
+                object operand=op.operand;
+                if(operand is Label branch)
+                {
+                    if(!labels.TryGetValue(branch,out var mapped))return null;
+                    operand=mapped;
+                }
+                else if(operand is Label[] targets)
+                {
+                    var mappedTargets=new Label[targets.Length];
+                    for(int i=0;i<targets.Length;i++)
+                        if(!labels.TryGetValue(targets[i],out mappedTargets[i]))return null;
+                    operand=mappedTargets;
+                }
+                var copy=new CodeInstruction(op.opcode,operand);
+                foreach(var label in op.labels)copy.labels.Add(labels[label]);
+                result.Add(copy);
+            }
+            return result;
+        }
+        internal static List<CodeInstruction> Either(List<CodeInstruction> original,
+            List<CodeInstruction> fast,ILGenerator il,MethodInfo guard)
+        {
+            var fallback=il.DefineLabel();
+            var entry=new CodeInstruction(OpCodes.Nop);
+            entry.labels.Add(fallback);
+            var result=new List<CodeInstruction>(original.Count+fast.Count+3){
+                new CodeInstruction(OpCodes.Call,guard),new CodeInstruction(OpCodes.Brfalse,fallback)};
+            result.AddRange(fast);
+            result.Add(entry);
+            result.AddRange(original);
+            return result;
+        }
+    }
+
     // Jotunn 2.30.3 appends a pair of structs for each mod asset. Keep every
     // registration, observing the same arrays, order, indices and dependency lists.
     internal sealed partial class AssetRows : IDisposable
@@ -23,7 +111,10 @@ namespace Oathforge
         private Harmony hook;
         private MethodInfo add;
         private Type bundle,asset,identity;
-        private bool matched;
+        private bool matched,retired;
+        private MethodBase[] rowInputs,predicateInputs;
+        private static readonly MethodInfo rowRewrite=typeof(AssetRows).GetMethod(nameof(Rewrite),BindingFlags.NonPublic|BindingFlags.Static);
+        private static readonly MethodInfo groupRewrite=typeof(AssetRows).GetMethod(nameof(RewriteGroup),BindingFlags.NonPublic|BindingFlags.Static);
         private int pairs,appends,empty,search;
         private long started,elapsed,lookupTicks,bundleTicks;
         [ThreadStatic] internal static AssetRows Active;
@@ -31,7 +122,26 @@ namespace Oathforge
 
         private static bool Free(MethodBase m)
         {
-            return m!=null && !(Harmony.GetPatchInfo(m)?.Owners.Count>0);
+            return StartupHelpers.Unmodified(m);
+        }
+        private bool RowClear(bool grouped)
+        {
+            return !retired && matched && AssetGuard.Own(Harmony.GetPatchInfo(add),Id,rowRewrite,false) &&
+                (!grouped || (matchedLoop && supportLoop &&
+                    AssetGuard.Own(Harmony.GetPatchInfo(loop),Id,groupRewrite,false))) &&
+                AssetGuard.Clear(grouped ? iterationInputs : rowInputs,Free);
+        }
+        private static bool UseRow()
+        {
+            var c=Active;
+            if(c==null)return false;
+            try {if(c.RowClear(c.batch!=null))return true;}
+            catch(Exception){}
+            // No instruction from the new row has executed. Publish the prior
+            // completed prefix before exposing it to the original call.
+            c.retired=true;
+            if(c.batch!=null)EndGroup();
+            return false;
         }
         private static Assembly Known(Assembly[] loaded,string name,string version)
         {
@@ -61,11 +171,13 @@ namespace Oathforge
                 var record=module.GetType("Jotunn.Managers.AssetManager+AssetRef",true);
                 var closure=module.GetType("Jotunn.Managers.AssetManager+<>c__DisplayClass23_0",true);
                 add=AccessTools.DeclaredMethod(manager,"AddAssetToBundleLoader",new[]{loader,identity,record});
+                predicateInputs=new MethodBase[]{
+                    AccessTools.DeclaredMethod(closure,"<AddAssetToBundleLoader>b__0",new[]{asset}),
+                    AccessTools.DeclaredMethod(identity,"get_IsValid"),
+                    AccessTools.DeclaredMethod(identity,"op_Equality",new[]{identity,identity}),
+                    AccessTools.DeclaredMethod(identity,"Equals",new[]{identity})};
                 if(!Free(add) || !add.IsStatic || add.ReturnType!=typeof(void) ||
-                   !Free(AccessTools.DeclaredMethod(closure,"<AddAssetToBundleLoader>b__0",new[]{asset})) ||
-                   !Free(AccessTools.DeclaredMethod(identity,"get_IsValid")) ||
-                   !Free(AccessTools.DeclaredMethod(identity,"op_Equality",new[]{identity,identity})) ||
-                   !Free(AccessTools.DeclaredMethod(identity,"Equals",new[]{identity})))return false;
+                   !AssetGuard.Clear(predicateInputs,Free))return false;
                 try {supportLoop=PrepareLoop(manager,loader);}
                 catch(Exception){supportLoop=false;}
                 Active=this;
@@ -208,15 +320,21 @@ namespace Oathforge
             if(c==null)return src;
             c.matched=false;
             var info=Harmony.GetPatchInfo(c.add);
-            if(info!=null && info.Owners.Any(o=>o!=Id))return src;
-            var result=c.Transform(src);
-            return c.matched ? StartupHelpers.PrefabNames(result,generator) : result;
+            if(!AssetGuard.Own(info,Id,rowRewrite,true) || c.retired)return src;
+            var copy=AssetGuard.CopyBody(src,generator);
+            if(copy==null || c.predicateInputs==null)return src;
+            c.rowInputs=AssetGuard.Inputs(src.Select(x=>x.operand).OfType<MethodBase>().Concat(c.predicateInputs));
+            if(!AssetGuard.Clear(c.rowInputs,Free))return src;
+            var result=c.Transform(copy,generator);
+            if(!c.matched)return src;
+            result=StartupHelpers.PrefabNames(result,generator);
+            return AssetGuard.Either(src,result,generator,AccessTools.DeclaredMethod(typeof(AssetRows),nameof(UseRow)));
         }
-        internal List<CodeInstruction> Transform(List<CodeInstruction> src)
+        internal List<CodeInstruction> Transform(List<CodeInstruction> src,ILGenerator generator)
         {
             int b=FindAppend(src,bundle,"m_bundleLoaders"),a=FindAppend(src,asset,"m_assetLoaders");
             int f=FindSearch(src,asset,identity);
-            if(b<0 || a<=f || f<=b)return src;
+            if(generator==null || b<0 || a<=f || f<=b)return src;
             var result=new List<CodeInstruction>(src);
             if(supportLoop)
             {
@@ -228,10 +346,21 @@ namespace Oathforge
             allowSlots=supportLoop && ReplaceBundleLength(result,b);
             SetAppends(result,b,a,nameof(Append));
             result[f]=new CodeInstruction(OpCodes.Call,AccessTools.DeclaredMethod(typeof(AssetRows),nameof(Find)).MakeGenericMethod(asset));
-            // Re-evaluate the same four field-reading instructions on the local closure.
-            result.InsertRange(f,src.Skip(f+3).Take(4).Select(x=>new CodeInstruction(x.opcode,x.operand)));
+            // In the verified pure branch move the getter once, retaining its
+            // result for the original condition. The fallback is unmodified.
+            MoveValidity(result,f,generator);
             matched=true;
             return result;
+        }
+        internal static void MoveValidity(List<CodeInstruction> result,int f,ILGenerator generator)
+        {
+            var valid=generator.DeclareLocal(typeof(bool));
+            var read=result.GetRange(f+3,4);
+            result.RemoveRange(f+3,4);
+            result.Insert(f+3,new CodeInstruction(OpCodes.Ldloc,valid));
+            read.Add(new CodeInstruction(OpCodes.Dup));
+            read.Add(new CodeInstruction(OpCodes.Stloc,valid));
+            result.InsertRange(f,read);
         }
 
         internal IEnumerator UntilMenu()

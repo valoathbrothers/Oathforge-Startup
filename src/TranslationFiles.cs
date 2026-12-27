@@ -40,11 +40,23 @@ namespace Oathforge
         private readonly HashSet<MethodBase> installed=new HashSet<MethodBase>();
         private IntPtr tree, parent;
         private bool disabled;
+        private Func<bool> fileHooksUnchanged;
+        private TranslationRows session;
+        private static readonly MethodInfo rewrite=typeof(TranslationFiles).GetMethod(nameof(Rewrite),
+            BindingFlags.Static|BindingFlags.NonPublic);
+        private static bool Free(MethodBase method)=>StartupHelpers.Unmodified(method);
+        // More mods can install hooks after the first table. Stop using old
+        // results if the exact APIs that produced them are no longer clear.
+        private void CheckFileHooks()
+        {
+            if(disabled || fileHooksUnchanged==null)return;
+            try { if(fileHooksUnchanged())return; }
+            catch(Exception){ }
+            disabled=true;
+            Clear();
+        }
         internal FileCatalog Catalog;
-        internal int Indexed,Walks;
-        // Only the disposable tester retains names for an independent, post-clock
-        // comparison against Directory.GetFiles. Never store translation contents.
-        internal static List<KeyValuePair<string,string[]>> Audit;
+        internal int Indexed,Walks,Multi;
         private Harmony hook;
         internal int Scans, Hits, Resets;
         private long ticks;
@@ -66,7 +78,7 @@ namespace Oathforge
             if(info==null)return !installed;
             if(info.Postfixes.Count!=0 || info.ILManipulators.Count!=0 ||
                 info.Transpilers.Count!=(installed ? 1 : 0) ||
-                (installed && info.Transpilers[0].owner!=Id))return false;
+                (installed && (info.Transpilers[0].owner!=Id || info.Transpilers[0].PatchMethod!=rewrite)))return false;
             if(info.Prefixes.Count==0)
             {
                 if(info.Finalizers.Count==0)return true;
@@ -92,7 +104,7 @@ namespace Oathforge
                m.Module.Assembly.IsDynamic)return false;
             var body=m.GetMethodBody();
             int n=body?.GetILAsByteArray().Length ?? 0;
-            return n==690 || n==701 || n==785 || n==797 || n==271;
+            return TranslationCallsite.RecognizedSize(n);
         }
         private static bool LibrarySearch(MethodInfo target)
         {
@@ -112,35 +124,89 @@ namespace Oathforge
         private readonly HashSet<MethodBase> candidates=new HashSet<MethodBase>();
         private void Attach(MethodInfo target)
         {
-            if(target==null || !Compatible(target,false) || !candidates.Add(target) || candidates.Count>96)return;
-            try { hook.Patch(target,transpiler:new HarmonyMethod(typeof(TranslationFiles),nameof(Rewrite))); }
-            catch(Exception ex) { log?.LogDebug("Original language helper retained. "+ex.GetBaseException().Message); }
+            if(disabled || rewrite==null || target==null || target.IsGenericMethod || target.ContainsGenericParameters ||
+               target.DeclaringType==null || target.DeclaringType.IsGenericType || candidates.Count>=96 ||
+               candidates.Contains(target) || !Compatible(target,false))return;
+            candidates.Add(target);
+            TryAttach(target,()=>hook.Patch(target,transpiler:new HarmonyMethod(rewrite)),
+                ()=>Compatible(target,true),()=>hook.Unpatch(target,rewrite));
         }
-        internal static TranslationFiles Install(MethodInfo csv,ManualLogSource log,bool shared=false)
+        // Harmony can register our transpiler even when it returns the original
+        // body. A rejected helper must not retain an owner until menu cleanup.
+        private void TryAttach(MethodInfo target,Action patch,Func<bool> compatible,Action rollback)
         {
-            if(csv==null || Active!=null || Environment.OSVersion.Platform!=PlatformID.Win32NT ||
-               Harmony.GetPatchInfo(GetFiles)?.Owners.Count>0)return null;
-            var c=new TranslationFiles(Paths.BepInExRootPath,log);
+            bool keep=false;
+            try
+            {
+                patch();
+                keep=Active==this && !disabled && installed.Contains(target) && compatible();
+            }
+            catch(Exception ex) { log?.LogDebug("Original language helper retained. "+ex.GetBaseException().Message); }
+            finally
+            {
+                if(!keep)
+                {
+                    installed.Remove(target);
+                    try { rollback(); }
+                    catch(Exception ex)
+                    {
+                        disabled=true;
+                        Clear();
+                        log?.LogWarning("Localization helper rollback failed. "+ex.GetBaseException().Message);
+                    }
+                }
+            }
+        }
+        internal static TranslationFiles Install(MethodInfo csv,ManualLogSource log,bool shared=false,bool trackNew=false)
+        {
+            var owner=TranslationRows.Active;
+            if(owner==null || !owner.InWindow || csv==null || Active!=null || Environment.OSVersion.Platform!=PlatformID.Win32NT ||
+               !Free(GetFiles))return null;
+            var c=new TranslationFiles(Paths.BepInExRootPath,log){session=owner};
             try
             {
                 if(!string.Equals(Path.GetDirectoryName(Paths.PluginPath),c.root,StringComparison.Ordinal))return null;
                 try
                 {
-                    c.Catalog=FileCatalog.ForUnity(m=>m!=null && !(Harmony.GetPatchInfo(m)?.Owners.Count>0));
-                    string trial=Environment.GetEnvironmentVariable("OATHFORGE_TRIAL");
-                    if(!string.IsNullOrEmpty(trial) && Path.Combine(trial,"BepInEx")==c.root)
+                    var inputs=new HashSet<MethodBase>{GetFiles};
+                    c.Catalog=FileCatalog.ForUnity(m=>
                     {
-                        Audit=new List<KeyValuePair<string,string[]>>();
-                    }
+                        if(m==null)return false;
+                        inputs.Add(m);
+                        return Free(m);
+                    });
+                    var methods=inputs.ToArray();
+                    c.fileHooksUnchanged=()=>
+                    {
+                        foreach(var m in methods)if(!Free(m))return false;
+                        return true;
+                    };
+                    c.CheckFileHooks();
+                    if(c.disabled)return null;
                 }
                 catch(Exception e)
                 {
                     c.Catalog=null;
                     log.LogInfo("Keeping per-pattern scans. "+e.GetType().Name);
                 }
-                var setup=AccessTools.DeclaredMethod(csv.DeclaringType,"SetupLanguage",new[]{typeof(string)});
+                c.setup=AccessTools.DeclaredMethod(csv.DeclaringType,"SetupLanguage",new[]{typeof(string)});
                 c.hook=new Harmony(Id);
                 Active=c;
+                c.Track(csv,shared);
+                if(!c.disabled && (trackNew || c.installed.Count>0))return c;
+            }
+            catch(Exception e){log?.LogInfo("Keeping original localization file searches. "+e.GetBaseException().Message);}
+            c.Dispose();
+            return null;
+        }
+        private MethodInfo setup;
+        internal void Track(MethodInfo csv,bool shared)
+        {
+            if(disabled || hook==null || Active!=this || csv==null)return;
+            CheckFileHooks();
+            if(disabled)return;
+            try
+            {
                 foreach(var method in new[]{csv,setup})
                 {
                     if(method==null)continue;
@@ -152,32 +218,38 @@ namespace Oathforge
                         if(shared && method==setup && target!=null && target.IsStatic && target.ReturnType==typeof(void) &&
                             !ResourcePolicy.Restricted(target.Module) && target.Module.ModuleVersionId==LibraryId)
                         {
-                            c.CheckLibrary(target,csv.DeclaringType);
+                            CheckLibrary(target,csv.DeclaringType);
                             continue;
                         }
                         if(target==null || ResourcePolicy.Restricted(target.Module) || !target.IsStatic || target.ReturnType!=typeof(void) ||
                             target.Name!="LoadLocalization" || target.DeclaringType?.FullName!="LocalizationManager.Localizer" ||
-                            c.installed.Contains(target) ||
+                            installed.Contains(target) || target.ContainsGenericParameters ||
                             !Compatible(target,false))continue;
                         var args=target.GetParameters();
                         if(args.Length!=2 || args[0].ParameterType!=csv.DeclaringType || args[1].ParameterType!=typeof(string))continue;
-                        if(Known.Contains(target.Module.ModuleVersionId)){c.Attach(target);continue;}
-                        if(shared && TeleportIds.Contains(target.Module.ModuleVersionId) && SharedShape(target)){c.Attach(target);continue;}
+                        if(Known.Contains(target.Module.ModuleVersionId)){Attach(target);continue;}
+                        if(shared && TeleportIds.Contains(target.Module.ModuleVersionId) && SharedShape(target)){Attach(target);continue;}
                         if(!shared || patch.owner!="org.bepinex.helpers.LocalizationManager" ||
                             patch.priority!=400 || !SharedShape(target))continue;
-                        if(target.GetMethodBody().GetILAsByteArray().Length!=271){c.Attach(target);continue;}
+                        if(target.GetMethodBody().GetILAsByteArray().Length!=271){Attach(target);continue;}
                         // CSV-based helpers separate directory enumeration from parsing.
                         var local=target.DeclaringType;
                         var search=AccessTools.DeclaredMethod(local,"FindExternalTranslations",Type.EmptyTypes);
                         if(search!=null && search.IsStatic && search.ReturnType==typeof(Dictionary<string,string>) &&
-                            search.GetMethodBody()?.GetILAsByteArray().Length==303)c.Attach(search);
+                            search.GetMethodBody()?.GetILAsByteArray().Length==303)Attach(search);
                     }
                 }
-                if(c.installed.Count!=0)return c;
             }
-            catch(Exception e){log?.LogInfo("Keeping original localization file searches. "+e.GetBaseException().Message);}
-            c.Dispose();
-            return null;
+            catch(Exception){disabled=true;Clear();}
+        }
+        // A new scene receives a fresh enumeration even if no change was signalled.
+        internal void AtScene()
+        {
+            if(Active!=this || hook==null)return;
+            log?.LogInfo("Early file queries helpers="+installed.Count+" hits="+Hits+" catalogs="+Walks+
+                " filtered="+Indexed+" searches="+Scans+" resets="+Resets+" timeMs="+(ticks*1000/Stopwatch.Frequency));
+            Clear();
+            Resets=0;
         }
         internal static IEnumerable<CodeInstruction> Rewrite(IEnumerable<CodeInstruction> source,MethodBase __originalMethod,ILGenerator generator)
         {
@@ -200,9 +272,7 @@ namespace Oathforge
             }
             else
             {
-                var expected=new[]{"get_PluginPath","GetDirectoryName","get_plugin","get_Info","get_Metadata","get_Name"};
-                for(int i=0;i<expected.Length;++i)
-                    if(!(body[at-9+i].operand is MethodInfo m) || m.Name!=expected[i])return body;
+                if(!TranslationCallsite.Exact(body,at,method))return body;
             }
             if(!Equals(body[at-2].operand,typeof(string).GetMethod("Concat",new[]{typeof(string),typeof(string)})))return body;
             body[at].operand=AccessTools.DeclaredMethod(typeof(TranslationFiles),nameof(Search));
@@ -213,14 +283,14 @@ namespace Oathforge
         private static string[] Search(string path,string pattern,SearchOption option,RuntimeMethodHandle caller)
         {
             var c=Active;
-            if(c!=null && !c.disabled)
+            if(c!=null && !c.disabled && c.session!=null && c.session.InWindow)
             {
                 bool ok=false;
                 try
                 {
                     var method=MethodBase.GetMethodFromHandle(caller);
                     ok=c.installed.Contains(method) && Compatible(method,true) &&
-                        !(Harmony.GetPatchInfo(GetFiles)?.Owners.Count>0);
+                        (c.fileHooksUnchanged!=null || Free(GetFiles));
                     if(ok && method.Module.ModuleVersionId==LibraryId)++c.libraryQueries;
                     if(ok && TeleportIds.Contains(method.Module.ModuleVersionId))++c.teleportQueries;
                 }
@@ -247,7 +317,14 @@ namespace Oathforge
             if(Valid(parent))FindCloseChangeNotification(parent);
             tree=parent=IntPtr.Zero;
         }
+        private long armTicks;
         private bool Arm()
+        {
+            long begin=Stopwatch.GetTimestamp();
+            try{return ArmAndCheck();}
+            finally{armTicks+=Stopwatch.GetTimestamp()-begin;}
+        }
+        private bool ArmAndCheck()
         {
             if(disabled || Environment.OSVersion.Platform!=PlatformID.Win32NT || root==null ||
                 root.Length<4 || root[1]!=':' || root[2]!='\\' || Path.GetFullPath(root)!=root ||
@@ -258,6 +335,8 @@ namespace Oathforge
             tree=FindFirstChangeNotificationW(root,true,0x107);
             if(!Unchanged())return false;
             // A junction or symlink could point outside the notification tree.
+            if(Catalog!=null && Catalog.Joint)
+                return Catalog.CheckTree(root) && Unchanged();
             var todo=new Stack<string>();
             todo.Push(root);
             int left=2048;
@@ -271,6 +350,7 @@ namespace Oathforge
         }
         internal string[] Read(string path,string pattern,SearchOption option)
         {
+            CheckFileHooks();
             bool watch=false;
             if(!disabled && option==SearchOption.AllDirectories && path==root && !string.IsNullOrEmpty(pattern) &&
                pattern.Length<128 && pattern.EndsWith(".*",StringComparison.Ordinal) && pattern.IndexOfAny(new[]{'\\','/',':','?'})<0 &&
@@ -307,13 +387,13 @@ namespace Oathforge
                     {
                         // Cross-check the first result in each fresh directory
                         // snapshot against the original search before reusing it.
-                        if(first)expected=filtered;
+                        if(first || (filtered.Length>1 && !Catalog.VerifiedOrder))expected=filtered;
                         else
                         {
                             results[pattern]=(string[])filtered.Clone();
                             if(Unchanged())
                             {
-                                Audit?.Add(new KeyValuePair<string,string[]>(pattern,(string[])filtered.Clone()));
+                                if(filtered.Length>1)++Multi;
                                 ++Indexed;
                                 return filtered;
                             }
@@ -326,13 +406,49 @@ namespace Oathforge
                 catch(Exception){Catalog=null;}
                 finally {ticks+=Stopwatch.GetTimestamp()-begin;}
             }
-            // Keep the original enumeration outside the catch. Preserve its I/O
-            // exceptions exactly, including failures after a file system change.
+            // Keep original enumeration separate from speculative work.
             long before=Stopwatch.GetTimestamp();
-            var matches=Directory.GetFiles(path,pattern,option);
+            string[] matches;
+            try {matches=Directory.GetFiles(path,pattern,option);}
+            catch{
+                // The first snapshot may not have passed its original comparison.
+                // Preserve the original exception and retire earlier results too.
+                disabled=true;
+                try{Clear();}catch(Exception){}
+                throw;
+            }
             ticks+=Stopwatch.GetTimestamp()-before;
             ++Scans;
-            if(expected!=null && !matches.SequenceEqual(expected,StringComparer.Ordinal))Catalog=null;
+            // The first actual multiple match must agree in order. Require
+            // the complete native walk as independent evidence, in the same
+            // monitored interval, before accepting any other multi-match.
+            // A different order permanently retains ordinary calls until reset.
+            if(expected!=null && expected.Length>1 && Catalog!=null && Catalog.Joint &&
+               !Catalog.VerifiedOrder && watch && fileHooksUnchanged!=null)
+            {
+                long check=Stopwatch.GetTimestamp();
+                try
+                {
+                    CheckFileHooks();
+                    if(!disabled && Catalog!=null && Unchanged())
+                    {
+                        Catalog.ConfirmOrder(path,matches.SequenceEqual(expected,StringComparer.Ordinal));
+                        if(!Unchanged()){Clear();watch=false;}
+                    }
+                    else watch=false;
+                }
+                catch(Exception){Clear();watch=false;}
+                finally {ticks+=Stopwatch.GetTimestamp()-check;}
+            }
+            if(expected!=null && !matches.SequenceEqual(expected,StringComparer.Ordinal) &&
+               (matches.Length!=expected.Length || matches.Length<2 ||
+                !matches.OrderBy(x=>x,StringComparer.Ordinal).SequenceEqual(
+                    expected.OrderBy(x=>x,StringComparer.Ordinal),StringComparer.Ordinal))){
+                disabled=true;
+                Clear();
+                Catalog=null;
+                return matches;
+            }
             if(watch && results.Count<48 && matches.Length<=256)
             {
                 try { if(Unchanged())results[pattern]=(string[])matches.Clone(); }
@@ -344,6 +460,8 @@ namespace Oathforge
         {
             disabled=true;
             if(Active==this)Active=null;
+            session=null;
+            fileHooksUnchanged=null;
             Clear();
             if(hook==null)return;
             try { hook.UnpatchSelf(); }
@@ -351,7 +469,9 @@ namespace Oathforge
             hook=null;
             log?.LogInfo("Localization filenames helpers="+installed.Count+" searches="+(Scans+Walks)+
                 " reused="+Hits+" resets="+Resets+" scanningMs="+(ticks*1000/Stopwatch.Frequency)+
-                " catalogs="+Walks+" filtered="+Indexed+" teleport="+teleportQueries+" library="+libraryQueries);
+                " catalogs="+Walks+" filtered="+Indexed+" teleport="+teleportQueries+" library="+libraryQueries+
+                " ordered="+Multi+" orderChecks="+(Catalog?.OrderChecks??0)+" orderMismatch="+(Catalog?.OrderMismatches??0)+
+                " combined="+(Catalog?.Combined??0)+" armMs="+(armTicks*1000/Stopwatch.Frequency));
         }
     }
 }

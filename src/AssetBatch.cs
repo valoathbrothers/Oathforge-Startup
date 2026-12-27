@@ -107,6 +107,7 @@ namespace Oathforge
         private bool allowSlots;
         private int groupedBundles;
         private MethodInfo[] slotCalls;
+        private MethodBase[] groupInputs,iterationInputs;
         private FieldInfo managerInstance, registrations, loaderInstance, loaderRows, loaderMap;
         private MethodInfo loop;
         private bool supportLoop, matchedLoop, usedLoop;
@@ -118,20 +119,21 @@ namespace Oathforge
             var dispatcher=manager.GetNestedType("Patches",BindingFlags.NonPublic|BindingFlags.Public);
             if(dispatcher==null)return false;
             loop=AccessTools.DeclaredMethod(dispatcher,"AssetBundleLoader_Load",new[]{loader});
-            if(!Free(loop) || !loop.IsStatic || loop.ReturnType!=typeof(void) ||
-                !Free(AccessTools.DeclaredMethod(manager,"get_MapNameToAssetID")) ||
-                !Free(AccessTools.DeclaredMethod(manager,"get_Instance")) ||
-                !Free(AccessTools.DeclaredMethod(loader,"get_Instance")) ||
-                !Free(AccessTools.DeclaredMethod(identity,"GetHashCode",Type.EmptyTypes)))return false;
+            if(!Free(loop) || !loop.IsStatic || loop.ReturnType!=typeof(void))return false;
+            var inputs=new List<MethodBase>{
+                AccessTools.DeclaredMethod(manager,"get_MapNameToAssetID"),
+                AccessTools.DeclaredMethod(manager,"get_Instance"),
+                AccessTools.DeclaredMethod(loader,"get_Instance"),
+                AccessTools.DeclaredMethod(identity,"GetHashCode",Type.EmptyTypes)};
             foreach(var type in new[]{bundle,asset})
             {
-                if(AccessTools.GetDeclaredConstructors(type).Any(m=>!Free(m)) ||
-                    !Free(AccessTools.DeclaredMethod(type,"HoldReference")))return false;
+                inputs.AddRange(AccessTools.GetDeclaredConstructors(type));
+                inputs.Add(AccessTools.DeclaredMethod(type,"HoldReference"));
             }
             // Reject any existing modifications of the private call path. The
             // allowed loop contains no observer calls before its finally block.
             foreach(var op in PatchProcessor.GetOriginalInstructions(add))
-                if(op.operand is MethodBase called && !Free(called))return false;
+                if(op.operand is MethodBase called)inputs.Add(called);
             managerInstance=AccessTools.DeclaredField(manager,"instance");
             registrations=AccessTools.DeclaredField(manager,"assets");
             loaderInstance=AccessTools.DeclaredField(loader,"<Instance>k__BackingField");
@@ -146,6 +148,9 @@ namespace Oathforge
                 AccessTools.DeclaredMethod(loader,"get_Instance"),
                 AccessTools.DeclaredMethod(manager,"get_MapNameToAssetID")
             };
+            inputs.AddRange(slotCalls);
+            groupInputs=AssetGuard.Inputs(inputs);
+            if(!AssetGuard.Clear(groupInputs,Free))return false;
             return managerInstance!=null && managerInstance.IsStatic && registrations!=null &&
                 loaderInstance!=null && loaderInstance.IsStatic && loaderInstance.FieldType==loader &&
                 loaderRows!=null && loaderRows.FieldType==asset.MakeArrayType() && !loaderRows.IsInitOnly &&
@@ -154,10 +159,14 @@ namespace Oathforge
         private static void BeginGroup(object loader)
         {
             var c=Active;
-            if(c==null || !c.matched || !c.matchedLoop || c.usedLoop || !c.supportLoop)return;
+            if(c==null || c.retired || !c.matched || !c.matchedLoop || c.usedLoop || !c.supportLoop)return;
             c.usedLoop=true;
             try
             {
+                // An observer added after installation can see partial state even
+                // if only asset rows (and no bundle slots) are deferred.
+                if(!c.RowClear(true))
+                {c.retired=true;return;}
                 if(!ReferenceEquals(c.loaderInstance.GetValue(null),loader))return;
                 var manager=c.managerInstance.GetValue(null);
                 var queued=(IDictionary)c.registrations.GetValue(manager);
@@ -168,7 +177,7 @@ namespace Oathforge
                 batch.Capacity=queued.Count;
                 batch.keys.Capacity=queued.Count;
                 c.batch=batch;
-                if(c.allowSlots && c.slotCalls.All(Free))
+                if(c.allowSlots)
                 {
                     var b=(Array)c.bundles.GetValue(loader);
                     if(b!=null && b.Length<=100000)
@@ -178,7 +187,7 @@ namespace Oathforge
                     }
                 }
             }
-            catch(Exception){c.batch=null;c.slotOwner=null;c.slots=null;}
+            catch(Exception){c.retired=true;c.batch=null;c.slotOwner=null;c.slots=null;}
         }
         private static int BundleLength(Array rows)
         {
@@ -238,7 +247,7 @@ namespace Oathforge
             if(c==null)return input;
             c.matchedLoop=false;
             var info=Harmony.GetPatchInfo(c.loop);
-            if(info!=null && info.Owners.Any(o=>o!=Id))return input;
+            if(!AssetGuard.Own(info,Id,groupRewrite,true) || c.retired)return input;
             return c.TransformGroup(input);
         }
         internal List<CodeInstruction> TransformGroup(List<CodeInstruction> src)
@@ -256,6 +265,11 @@ namespace Oathforge
                 handler.Name!="OnSoftReferenceableAssetsReady" || src.Count(x=>x.Calls(add))!=1 ||
                 src.FindIndex(x=>x.Calls(add))<=enter || src.FindIndex(x=>x.Calls(add))>=exit ||
                 src.Count(x=>x.opcode==OpCodes.Endfinally)!=1)return src;
+            if(rowInputs==null || groupInputs==null)return src;
+            iterationInputs=AssetGuard.Inputs(src.Skip(enter+1).Take(exit-enter-1)
+                .Select(x=>x.operand).OfType<MethodBase>().Where(m=>!Equals(m,add))
+                .Concat(groupInputs).Concat(rowInputs));
+            if(!AssetGuard.Clear(iterationInputs,Free))return src;
             var output=new List<CodeInstruction>(src);
             output.Insert(exit,new CodeInstruction(OpCodes.Call,AccessTools.DeclaredMethod(typeof(AssetRows),nameof(EndGroup))));
             output.Insert(enter+1,new CodeInstruction(OpCodes.Call,AccessTools.DeclaredMethod(typeof(AssetRows),nameof(BeginGroup))));

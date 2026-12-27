@@ -26,15 +26,59 @@ namespace Oathforge
         private FieldInfo menu;
         private Harmony hook;
         private TranslationFiles files;
+        private bool checkListeners=true,sceneStarted;
         private int stored, hits, misses, bypass;
         private int fastReads;
+        private TranslationSource text;
+        private static string OriginalText(TextAsset input)
+        {
+            var instance=Active;
+            if(instance!=null && instance.text!=null)
+            {
+                try
+                {
+                    if(!instance.CanReuse())instance.text.End();
+                    else if(instance.checkListeners && !instance.sceneStarted)instance.BeforeTable();
+                }
+                catch(Exception){instance.text.End();}
+                return instance.text.Read(input);
+            }
+            return input.text;
+        }
         private long fastTicks;
         private bool fast;
-        private static readonly MethodInfo[] readerMethods=new[]{"Read","ReadLine","Peek"}
-            .Select(name=>typeof(StringReader).GetMethod(name,Type.EmptyTypes)).ToArray();
+        // The source local precedes the constructor. A patched constructor
+        // can give the real splitter different text. Check before both lookup
+        // and admission, and retire the table for the rest of this session.
+        private static readonly MethodBase[] readerMethods={
+            typeof(StringReader).GetConstructor(new[]{typeof(string)}),
+            typeof(StringReader).GetMethod("Read",Type.EmptyTypes),
+            typeof(StringReader).GetMethod("ReadLine",Type.EmptyTypes),
+            typeof(StringReader).GetMethod("Peek",Type.EmptyTypes)
+        };
+        private static readonly Func<MethodBase,bool> unchanged=StartupHelpers.Unmodified;
+        private static readonly MethodInfo rewrite=typeof(TranslationRows).GetMethod(nameof(Rewrite),
+            BindingFlags.NonPublic|BindingFlags.Static|BindingFlags.DeclaredOnly);
+        private bool retired;
+        private bool Retire()
+        {
+            retired=true;
+            byLength.Clear();
+            text?.End();
+            return false;
+        }
+        private bool Readers(Func<MethodBase,bool> pristine)
+        {
+            if(retired)return false;
+            try{
+                foreach(var m in readerMethods)if(m==null || !pristine(m))return Retire();
+                return true;
+            }catch(Exception){return Retire();}
+        }
         private long retained;
         private readonly Stopwatch clock = Stopwatch.StartNew();
         [ThreadStatic] internal static TranslationRows Active;
+        internal bool InWindow=>Active==this && clock.Elapsed.TotalMinutes<5;
         internal static MethodInfo Loader, Splitter;
         internal static bool Matched;
 
@@ -58,13 +102,14 @@ namespace Oathforge
                 if (menu == null || !menu.IsStatic || menu.FieldType != start ||
                     Loader == null || Loader.IsStatic || Loader.ReturnType != typeof(bool) ||
                     Splitter == null || !Splitter.IsPrivate || Splitter.IsStatic || Splitter.ReturnType != typeof(Table) ||
-                    !OuterCompatible(false) || Harmony.GetPatchInfo(Splitter)?.Owners.Count > 0)
+                    !OuterCompatible(false) || !unchanged(Splitter) || !Readers(unchanged))
                     return false;
                 hook = new Harmony(Id);
                 hook.Patch(Loader,transpiler:new HarmonyMethod(typeof(TranslationRows),nameof(Rewrite)));
-                if (!Matched) { Dispose(); return false; }
-                fast = Splitter.Module.ModuleVersionId==ui.ManifestModule.ModuleVersionId &&
-                    readerMethods.All(m=>m!=null && !(Harmony.GetPatchInfo(m)?.Owners.Count>0));
+                if (!Matched || !OuterCompatible(true) || !unchanged(Splitter) || !Readers(unchanged))
+                { Dispose(); return false; }
+                fast = Splitter.Module.ModuleVersionId==ui.ManifestModule.ModuleVersionId;
+                if(fast)text=TranslationSource.Create();
                 Active = this;
                 log.LogInfo("Startup translation parsing enabled.");
                 return true;
@@ -93,6 +138,12 @@ namespace Oathforge
                 body[make].labels.Count != 0 || body[make].blocks.Count != 0 ||
                 body[split-2].blocks.Count != 0 ||
                 body.Skip(split-1).Take(3).Any(x => x.labels.Count != 0 || x.blocks.Count != 0)) return body;
+            if(body[make-1].opcode==OpCodes.Callvirt && body[make-1].blocks.Count==0 &&
+               Equals(body[make-1].operand,typeof(TextAsset).GetProperty("text").GetMethod))
+            {
+                body[make-1].opcode=OpCodes.Call;
+                body[make-1].operand=AccessTools.Method(typeof(TranslationRows),nameof(OriginalText));
+            }
             var source = generator.DeclareLocal(typeof(string));
             var probe = new CodeInstruction(OpCodes.Ldloc,source);
             // The valid-language branch targets the original receiver load.
@@ -124,14 +175,18 @@ namespace Oathforge
             if (info == null) return !installed;
             return info.Prefixes.Count == 0 && info.Finalizers.Count == 0 &&
                    info.ILManipulators.Count == 0 &&
-                   (installed ? info.Transpilers.Count == 1 && info.Transpilers[0].owner == Id
+                   (installed ? info.Transpilers.Count == 1 && info.Transpilers[0].owner == Id &&
+                                rewrite!=null && info.Transpilers[0].PatchMethod==rewrite
                               : info.Transpilers.Count == 0);
         }
 
         private bool CanReuse()
         {
-            if (clock.Elapsed.TotalMinutes > 5 || Harmony.GetPatchInfo(Splitter)?.Owners.Count > 0) return false;
-            return OuterCompatible(true);
+            if(!InWindow || retired)return false;
+            try{
+                if(!unchanged(Splitter) || !OuterCompatible(true))return Retire();
+                return Readers(unchanged);
+            }catch(Exception){return Retire();}
         }
 
         private static Table Lookup(string source)
@@ -142,7 +197,6 @@ namespace Oathforge
             {
                 if (cache.CanReuse())
                 {
-                    if(readerMethods.Any(m=>Harmony.GetPatchInfo(m)?.Owners.Count>0))return null;
                     var found=cache.Find(source);
                     if(found!=null || !cache.fast || cache.stored>=MaxFiles)return found;
                     long start=Stopwatch.GetTimestamp();
@@ -168,6 +222,7 @@ namespace Oathforge
         }
         internal Table Find(string source)
         {
+            if(retired || source==null)return null;
             if (byLength.TryGetValue(source.Length,out var matches))
                 foreach (var pair in matches)
                     if (string.Equals(source,pair.Key,StringComparison.Ordinal)) { ++hits; return pair.Value; }
@@ -176,7 +231,7 @@ namespace Oathforge
         }
         internal void Remember(Table rows,string source)
         {
-            if (rows == null || stored >= MaxFiles || source.Length > 6*1024*1024) return;
+            if (retired || source==null || rows == null || stored >= MaxFiles || source.Length > 6*1024*1024) return;
             // Conservative estimate for UTF-16 source, split fields and list capacity.
             long size = 256L + source.Length*4L + rows.Capacity*8L;
             foreach (var row in rows)
@@ -191,40 +246,98 @@ namespace Oathforge
             retained += size;
             ++stored;
         }
+        // A mod can register its CSV postfix and immediately request a language
+        // before the next plugin starts. Check once at the first table read after
+        // each boundary. Only registered file helpers are eligible. Never change
+        // the active reader or move any callback out of its normal position.
+        internal void DuringChain()
+        {
+            checkListeners=shared && !sceneStarted && Active==this;
+        }
+        private void BeforeTable()
+        {
+            checkListeners=false;
+            if(!shared || Active!=this || Loader==null || menu==null || clock.Elapsed.TotalMinutes>=5)return;
+            try
+            {
+                if(menu.GetValue(null)!=null)return;
+                if(files==null)files=TranslationFiles.Install(Loader,log,shared,trackNew:true);
+                else files.Track(Loader,shared);
+            }
+            catch(Exception){ files?.Dispose();files=null; }
+        }
+        private bool EnterScene()
+        {
+            sceneStarted=true;
+            checkListeners=false;
+            if(!InWindow)return false;
+            try
+            {
+                if(menu.GetValue(null)==null)
+                {
+                    if(files==null)files=TranslationFiles.Install(Loader,log,shared);
+                    else
+                    {
+                        files.AtScene();
+                        files.Track(Loader,shared);
+                    }
+                }
+                return true;
+            }
+            catch(Exception ex)
+            {
+                log?.LogDebug("Keeping original localization during menu load. "+ex.GetBaseException().Message);
+                return false;
+            }
+        }
         internal IEnumerator UntilMenu()
         {
-            if(shared)
+            try
             {
-                // Allow Start callbacks to register the optional scene listener.
-                yield return null;
-                while(Active==this && ScenePreparation.Waiting)yield return null;
+                if(shared)
+                {
+                    // Allow Start callbacks to register the optional scene listener.
+                    yield return null;
+                    while(InWindow && ScenePreparation.Waiting)yield return null;
+                }
+                if(!EnterScene())yield break;
+                var wait = new WaitForSecondsRealtime(.25f);
+                while (InWindow)
+                {
+                    bool arrived;
+                    try { arrived = menu.GetValue(null) != null; }
+                    catch(Exception) { break; }
+                    if (arrived) { yield return null; break; }
+                    yield return wait;
+                }
             }
-            if(Active==this && menu.GetValue(null)==null)
-                files=TranslationFiles.Install(Loader,log,shared);
-            var wait = new WaitForSecondsRealtime(.25f);
-            while (Active == this && clock.Elapsed.TotalMinutes < 5)
-            {
-                bool arrived;
-                try { arrived = menu.GetValue(null) != null; }
-                catch(Exception) { break; }
-                if (arrived) { yield return null; break; }
-                yield return wait;
-            }
-            Dispose();
+            finally { Dispose(); }
         }
         public void Dispose()
         {
-            files?.Dispose();
-            files=null;
             if (Active == this) Active = null;
+            var owned=files;
+            files=null;
+            owned?.Dispose();
+            text?.End();
             byLength.Clear();
             if (hook == null) return;
-            try { hook.UnpatchSelf(); }
+            try {
+                var info=Harmony.GetPatchInfo(Loader);
+                // Limit cleanup to the known method, even if another component
+                // has reused this Harmony ID on an unrelated method.
+                if(info!=null && rewrite!=null &&
+                   info.Transpilers.Count(p=>p.PatchMethod==rewrite)==1 &&
+                   info.Transpilers.Any(p=>p.PatchMethod==rewrite && p.owner==Id) &&
+                   !info.Prefixes.Concat(info.Postfixes).Concat(info.Finalizers).Concat(info.ILManipulators)
+                         .Any(p=>p.PatchMethod==rewrite))
+                    hook.Unpatch(Loader,rewrite);
+            }
             catch(Exception ex) { log.LogWarning("Translation hook cleanup failed. "+ex.Message); }
             hook = null;
             log.LogInfo("Translation rows released. hits="+hits+" parses="+misses+" tables="+stored+
                 " estimatedBytes="+retained+" bypass="+bypass+" direct="+fastReads+
-                " scanMs="+(fastTicks*1000/Stopwatch.Frequency));
+                " retired="+retired+" scanMs="+(fastTicks*1000/Stopwatch.Frequency)+(text?.Summary??""));
         }
     }
 }
