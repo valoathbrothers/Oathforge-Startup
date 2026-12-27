@@ -11,7 +11,7 @@ namespace BepInEx
 
 internal static class FamilyCases
 {
-    private const string Root=@"C:\Fixtures\RtDUser\Dreanegade-Backup\Magic.Supremacy\BepInEx\plugins";
+    private const string Root=@"D:\Fixtures\RtDUser\Dreanegade-Backup\Magic.Supremacy\BepInEx\plugins";
     private static readonly Guid NewModule=new Guid("80136be0-bc84-44af-b1f9-0618a293f0d8");
     private static int passed;
     private static void Check(bool result,string name)

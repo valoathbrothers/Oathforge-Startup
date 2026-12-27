@@ -1,38 +1,38 @@
-# Startup 2.0 benchmarks
+# Oathforge Startup 2.5 test results
 
-**The player appeared 42.13 seconds sooner on average.** The menu accounted for 4.54 seconds of that gain. Most of the improvement came while entering the world, where Startup grouped repeated ItemStacks settings writes.
+## Field comparison
 
-![Time to the main menu and from the menu to the first player spawn](startup-times.svg)
+One earlier development run and two final runs used the same gameplay plugins, save snapshot and settings. Both Oathforge mods ran together. The earlier builds were development candidates for these same versions. The differences measure the pair on this setup, not an isolated upgrade from the last published version.
 
-## Full launches
+| Measurement | Earlier pair | Run 1 | Run 2 | Final mean |
+| --- | ---: | ---: | ---: | ---: |
+| Launch to confirmed menu | 104.37 s | 96.35 s | 96.39 s | 96.37 s |
+| Menu to player control | 31.67 s | 32.33 s | 31.85 s | 32.09 s |
+| Walking FPS | 127.03 | 128.04 | 128.54 | 128.29 |
+| Walking 1% low | 28.18 | 28.98 | 29.26 | 29.12 |
+| Fighting 18 enemies | 93.12 | 95.74 | 99.39 | 97.56 |
+| Fighting Eikthyr | 112.32 | 112.60 | 112.27 | 112.43 |
+| Walking and fighting FPS | 117.58 | 118.71 | 119.57 | 119.14 |
 
-The same Windows client ran Valheim 1.0.32 with 55 BepInEx registrations, Oathforge Performance 3.0 and a closed solo world. Startup 1.0 refers to the 1.0.0 DLL distributed in package 1.0.1. Each mean uses two full launches.
+## World loading with two profilers
 
-| Startup | Launch to menu | Menu to player | Launch to player |
+These are separate trials with ValPerfMonitor 1.6.1 and LoadTimeProfiler 1.3.7 both installed. The only release change in each comparison was the additional Startup compatibility check.
+
+| Recording | Prior world entry | Updated world entry | Time saved |
 | --- | ---: | ---: | ---: |
-| 1.0 | 96.970 s | 68.138 s | 165.108 s |
-| 2.0 | 92.427 s | 30.551 s | 122.978 s |
-| Time saved | **4.543 s** | **37.587 s** | **42.130 s** |
+| Idle | 72.28 s | 32.62 s | 39.65 s |
+| Automatic | 73.86 s | 32.80 s | 41.06 s |
 
-| Individual launch | Launch to menu | Menu to player | Launch to player |
-| --- | ---: | ---: | ---: |
-| 1.0 first sample | 97.493 s | 68.245 s | 165.738 s |
-| 1.0 second sample | 96.447 s | 68.031 s | 164.478 s |
-| 2.0 first sample | 92.625 s | 30.506 s | 123.131 s |
-| 2.0 second sample | 92.229 s | 30.596 s | 122.825 s |
+Differences use unrounded timings. The idle run's ItemStacks callback took 0.40 s instead of 39.29 s. The automatic run took 0.48 s instead of 40.22 s. In each case 1,643 automatic saves were grouped into one write with byte identical output. This saving happens after the menu. It only applies to the matching callback chain.
 
-Timing started at process creation. The test controller stopped the opening cinematic after eight seconds, waited for a menu without a popup and confirmed it for two seconds. The same procedure ran on both versions. The distributed plugin leaves the cinematic alone. World timing ended when the player appeared.
+## Method
 
-## Fresh installation and repeat launch
+These were isolated Windows solo sessions on Valheim 1.0.32 at 1920 × 1080 with the same camera, LOD, shadows, HDR, VSync, frame limit and queued frame setting. The field comparison kept LoadTimeProfiler installed and ValPerfMonitor absent. The 58 registrations include local test helpers. An external timer measured process start to a confirmed menu, including the test's intro handling. World entry starts at that menu. Walking includes every measured frame. The 1% low is 1,000 divided by the average duration in milliseconds of the slowest 1% of frames. Combined FPS divides frames by elapsed time across movement and both fights. Averages use unrounded values.
 
-A separate menu-only check with Performance 3.0 and Startup 2.0 took **91.798 seconds** on a fresh installation and **90.497 seconds** on the next launch. The same installation retained its own metadata. Startup recognized 54 new inventory entries, then the same 54 unchanged. The loader reported 55 plugin registrations on each launch. A DLL can register more than one plugin.
+## Limits
 
-Neither run reached the 90-second target. This small sample cannot predict a launch time on another PC or mod list.
+With the final pair, a separate walk reached 83.58 FPS during automatic ValPerfMonitor recording and 126.62 FPS with that recorder idle. A small sample cannot isolate all background load or guarantee the same result elsewhere. More queued work may add input latency. Input latency was not measured.
 
-## Compatibility checks
+All expected plugins loaded and the game returned to the menu. The test pack still logged two material errors during RAFT water mask registration on both builds. Multiplayer performance has not been verified. The strict error check therefore did not pass. No new warnings appeared in the matched comparison. An unchanged settings check does not prove identical pixels or exercise every gameplay interaction.
 
-The ItemStacks 1.2.0 check covered 1,637 bindings, 2,011 setting values and 2,837 ordered item log rows. Packs without this registration workload may see much smaller world-entry gains. Grouping writes changes when the settings file reaches disk.
-
-The tested pack loaded without loader or game errors. The existing warning counts were 13 at the menu and 30 in full sessions, including a shader warning and a station conflict. Multiplayer and other combinations of mods remain unverified.
-
-[Build and verification](BUILD.md) · [Code review](REVIEW.md) · [Troubleshooting](README.md#troubleshooting-and-removal)
+[Earlier published results](https://github.com/valoathbrothers/Oathforge-Startup/blob/3c81d66fb8fab548ccd45373fb34aedf15ea9b86/BENCHMARKS.md)

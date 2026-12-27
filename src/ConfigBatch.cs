@@ -9,6 +9,7 @@ using BepInEx.Logging;
 using BepInEx.Bootstrap;
 using BepInEx.Configuration;
 using HarmonyLib;
+using OathforgeAdaptive;
 
 namespace Oathforge
 {
@@ -53,6 +54,14 @@ namespace Oathforge
         private int joined, initialJoined;
         private bool reportedFallback;
         private readonly HashSet<string> allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private string missingArchitect;
+        private string missingRaft, raftRelease, raftStamp;
+        private ConfigFile observing;
+        private int raftWrites;
+        private RaftEvidence.Window raftWindow;
+        private bool cleanLoader, retry, attempted;
+        private Func<bool> recheckRaft;
+        private const string RaftKey="raft.settings", RaftLabel="ValheimRAFT settings";
 
         private void Awake()
         {
@@ -66,17 +75,24 @@ namespace Oathforge
                 if(Chainloader.PluginInfos.ContainsKey("valheimmods.ValPerfPatcher") ||
                     Directory.Exists(Path.Combine(Paths.PluginPath,"BarryWhite-ValPerfPatcher")))
                     throw new NotSupportedException("ValPerfPatcher installed.");
+                bool trackPlugins=Config.Bind("Startup","DetectPluginChanges",true,
+                    "Record plugin identity tokens only. Never store resource data.").Value;
+                Recovery.Start(this,"Startup",Config,s=>Logger.LogInfo(s),trackPlugins);
+                bool firstPieces=batch && Config.Bind("Startup","FirstArchitectPieces",true,
+                    "Allow later piece settings to group after OdinArchitect creates its own verified file on first launch.").Value;
                 string names=Config.Bind("Startup","Files",
                     string.Join(",",new List<string>(System.Linq.Enumerable.Distinct(Array.ConvertAll(BindingTarget.Known,t=>t.FileName)))),
-                    "Subset of supported existing config filenames. Unknown versions and files always use normal saves. Restart after changes.").Value;
+                    "Supported config filenames. Unknown versions use normal saves. FirstArchitectPieces requires its filename here. Restart after changes.").Value;
                 foreach(string name in names.Split(','))
                 {
                     string file=name.Trim();
                     if(!BindingTarget.IsKnown(file)) continue;
                     string path=Path.GetFullPath(Path.Combine(Paths.ConfigPath,file));
                     if(File.Exists(path) && new FileInfo(path).Length>0) allowed.Add(path);
+                    else if(Recovery.Enabled && file==RaftFamily.Key+".cfg" && FirstPieces.Missing(path))missingRaft=path;
+                    else if(firstPieces && file==FirstPieces.FileName && FirstPieces.Missing(path))missingArchitect=path;
                 }
-                batch &= allowed.Count>0;
+                batch &= allowed.Count>0 || missingArchitect!=null || missingRaft!=null;
                 groupRaft=batch && Config.Bind("Startup","GroupRaftHelper",true,
                     "Group automatic writes from the verified RAFT configuration helper until setup returns.").Value;
                 registrationEnabled=groupRaft && Config.Bind("Startup","GroupRaftRegistration",true,
@@ -118,9 +134,7 @@ namespace Oathforge
                     "Use a direct getter for current plugin type names during supported Jotunn startup scans.").Value)
                     namesReader=new PluginNames();
                 if(groupDefaults)InstallDefaultGrouping();
-                if(Config.Bind("Startup","DetectPluginChanges",true,
-                    "Record plugin identity tokens only. Never store resource data.").Value)
-                    changes=new UpdateIndex(Paths.PluginPath);
+                if(trackPlugins)changes=new UpdateIndex(Paths.PluginPath);
                 if(Config.Bind("Startup","EmbeddedBundleReads",true,
                     "Read only UnityFS layout metadata and tune native streaming. No asset store.").Value)
                     bundles=BundleReads.Install(hook,Logger,Config.Bind("Startup","NativeAsync",true,
@@ -171,6 +185,7 @@ namespace Oathforge
             {
                 Compatible=false;
                 itemSettingsEnabled=registrationEnabled=false;
+                Recovery.EndReview();
                 try { metadata?.Dispose();Logger.LogWarning("Binding pass skipped: "+e.GetBaseException().Message);Cleanup(); }
                 finally { EndTranslations(); }
             }
@@ -195,32 +210,139 @@ namespace Oathforge
         }
 
         // Only RaftConfig's verified setup detour can open this window.
-        internal static ConfigBatch BeginRaft(ConfigFile file)
+        internal static ConfigBatch BeginRaft(ConfigFile file,RaftFamily family,Func<bool> recheck)
         {
             var c=current;
             if(ReferenceEquals(c,null) || !c.active || c.owner!=Thread.CurrentThread ||
-               !c.groupRaft || c.flushing || c.raftFile!=null || file==null ||
-               c.target?.FileName!="zolantris.ValheimRAFT.cfg" || !c.allowed.Contains(file.ConfigFilePath) ||
-               !file.SaveOnConfigSet || (c.pending!=null && !ReferenceEquals(c.pending,file)))return null;
+               !c.groupRaft || c.flushing || c.raftFile!=null || c.observing!=null || file==null ||
+               c.target?.FileName!=RaftFamily.Key+".cfg" || !file.SaveOnConfigSet ||
+               (c.pending!=null && !ReferenceEquals(c.pending,file)) || !c.Uncontested(c.saveChecks) ||
+               !RaftEvidence.BindOwners(StartupHelpers.Unmodified))return null;
+            bool existing=c.allowed.Contains(file.ConfigFilePath);
+            var watch=RaftEvidence.Window.Open(c.Config,file,Recovery.Enabled);
+            if(watch==null)return null;
+            if(Recovery.Enabled)
+            {
+                if(!string.Equals(file.ConfigFilePath,Path.Combine(Paths.ConfigPath,RaftFamily.Key+".cfg"),StringComparison.OrdinalIgnoreCase))return null;
+                c.raftRelease=family.Release;
+                c.raftStamp=Recovery.Fingerprint(RaftKey,"bind-owner-2",family.Release,family.Shared.ToString("N"),family.Vehicles.ToString("N"),
+                    c.groupDefaults.ToString(),c.defaultHook.ToString(),c.rewriter.ToString());
+                if(!existing)
+                {
+                    if(c.missingRaft==null || c.recheckRaft!=null)return null;
+                    // The setup detour itself is deliberately released before
+                    // the menu. Its plugin and detector must still be present,
+                    // enabled and configured to install it next launch.
+                    if(!Chainloader.PluginInfos.TryGetValue(Plugin.Id,out var startup) ||
+                       !(startup.Instance is Plugin host) || !Chainloader.PluginInfos.TryGetValue(Plugin.Detector,out var source) ||
+                       source.Instance==null)return null;
+                    var detector=source.Instance;
+                    var gate=RaftEvidence.OwnerGate(host.Config,c.Config.ConfigFilePath,()=>host!=null && host.isActiveAndEnabled &&
+                        detector!=null && detector.isActiveAndEnabled && !Removing && Compatible &&
+                        Chainloader.PluginInfos.TryGetValue(Plugin.Id,out var h) && ReferenceEquals(host,h.Instance) &&
+                        Chainloader.PluginInfos.TryGetValue(Plugin.Detector,out var d) && ReferenceEquals(detector,d.Instance));
+                    if(gate==null)return null;
+                    // Observe only. The plugin must create and save its own file.
+                    c.observing=file;c.raftWindow=watch;c.recheckRaft=()=>gate() && recheck();
+                    return c;
+                }
+                c.retry=Recovery.WasPending(RaftKey,c.raftStamp);
+                if(c.retry && !RaftEvidence.Eligible(file.ConfigFilePath,family.Release,2,true))
+                {
+                    Recovery.Decline(RaftKey,RaftLabel,c.raftStamp,"settings changed before retry");
+                    return null;
+                }
+                if(!Recovery.Begin(RaftKey,RaftLabel,c.raftStamp))return null;
+                c.attempted=true;
+            }
+            if(!existing)return null;
             c.raftFile=file;
+            c.raftWindow=watch;
+            c.raftWrites=c.writes;
             c.raftDeferred=c.deferred;
             c.raftDefaults=c.joined;
             return c;
         }
 
-        internal void EndRaft()
+        internal void EndRaft(bool returned)
         {
+            if(observing!=null)
+            {
+                if(!returned || !active || !groupRaft || saveConflict || !raftWindow.Confirmed())
+                    recheckRaft=null;
+                observing=null;
+                if(recheckRaft==null)raftWindow=null;
+                return;
+            }
             var file=raftFile;
             raftFile=null;
             if(file==null)return;
-            if(ReferenceEquals(pending,file))Flush();
-            Logger.LogInfo("RAFT setup grouped requests="+(deferred-raftDeferred)+" defaults="+(joined-raftDefaults));
+            try { if(ReferenceEquals(pending,file))Flush(); }
+            finally
+            {
+                int grouped=deferred-raftDeferred;
+                int avoided=RaftEvidence.Avoided(grouped,writes-raftWrites);
+                bool valid=raftWindow!=null && raftWindow.Allowed();
+                raftWindow=null;
+                if(attempted)
+                {
+                    bool ok=returned && active && valid && !saveConflict && pending==null && (!retry || avoided>0);
+                    Recovery.Finish(RaftKey,ok);
+                    if(ok)Recovery.Record(RaftKey,grouped,avoided);
+                    if(retry)Logger.LogInfo("Rechecked scheduled RAFT settings, active="+ok);
+                    attempted=retry=false;
+                }
+                Logger.LogInfo("RAFT setup grouped requests="+grouped+" automatic writes avoided="+avoided+
+                    " defaults="+(joined-raftDefaults));
+            }
+        }
+
+        private void CheckMissedSetup()
+        {
+            var verify=recheckRaft;
+            var evidence=raftWindow;
+            recheckRaft=null;
+            raftWindow=null;
+            if(verify==null || evidence==null || !Recovery.Enabled)return;
+            try
+            {
+                bool Ready() => this!=null && isActiveAndEnabled && cleanLoader && groupRaft && !saveConflict &&
+                    Chainloader.PluginInfos.TryGetValue(Id,out var owner) && ReferenceEquals(owner.Instance,this) &&
+                    evidence.Confirmed() && StartupHelpers.CanGroup() && RaftEvidence.BindOwners(StartupHelpers.Unmodified) && verify() &&
+                    Chainloader.PluginInfos.TryGetValue(RaftFamily.Key,out var p) && p.Instance!=null &&
+                    p.Instance.isActiveAndEnabled && ReferenceEquals(p.Instance.Config,evidence.File) &&
+                    RaftEvidence.Eligible(missingRaft,raftRelease,evidence.Missed,true);
+                if(!Uncontested(saveChecks) || !Ready())return;
+                Type VerifiedRegistration()
+                {
+                    if(!Chainloader.PluginInfos.TryGetValue(Plugin.Detector,out var detector) || detector.Instance==null)return null;
+                    var module=detector.Instance.GetType().Module;
+                    var family=RaftFamily.For(module.ModuleVersionId);
+                    if(family==null || family.Release!=raftRelease ||
+                        !family.RegistrationUnmodified(module,StartupHelpers.Unmodified) ||
+                        !StartupHelpers.Unmodified(typeof(ConfigFile).GetProperty("Keys").GetGetMethod()) ||
+                        !StartupHelpers.Unmodified(typeof(ConfigFile).GetProperty("Item",new[]{typeof(ConfigDefinition)}).GetGetMethod()) ||
+                        !StartupHelpers.Unmodified(typeof(ConfigEntry<bool>).GetProperty("Value").GetGetMethod()) ||
+                        !StartupHelpers.Unmodified(typeof(ConfigEntry<string>).GetProperty("Value").GetGetMethod()))return null;
+                    return module.GetType("ValheimVehicles.Prefabs.PrefabRegistryController",false);
+                }
+                var unchanged=RaftEvidence.ForRegistration(evidence.File,Config.ConfigFilePath,VerifiedRegistration);
+                if(unchanged==null)return;
+                Recovery.Late(RaftKey,RaftLabel,raftStamp,()=>{
+                    // This runs after Cleanup. Our own startup hooks must
+                    // be gone and no competing writer may have taken over.
+                    foreach(var method in saveChecks)if(!StartupHelpers.Unmodified(method))return false;
+                    return unchanged() && Ready();
+                });
+            }
+            catch(Exception){Logger.LogInfo("No confirmed RAFT restart benefit.");}
         }
 
         private bool JoinDefault(ConfigFile file,ConfigEntryBase entry)
         {
             if(!active || flushing || target==null || Thread.CurrentThread!=owner ||
                !ConstructorSaves.IsNewBinding(file,entry,pending))return false;
+            if(ReferenceEquals(file,raftFile) && (raftWindow==null || !raftWindow.Allowed()))return false;
             if(scope!=null && !scope.Open)return false;
             bool known=ConstructorSaves.FromOwner(target,file.ConfigFilePath,Paths.ConfigPath,ReferenceEquals(file,raftFile));
             if(!known)
@@ -255,6 +377,12 @@ namespace Oathforge
             try
             {
                 if(!c.CheckWrite(__instance))return true;
+                if(ReferenceEquals(c.observing,__instance))
+                {
+                    if(c.raftWindow!=null && c.raftWindow.Missed<2 && c.target!=null)
+                        c.raftWindow.Observe(BindingCaller(c.target,__instance.ConfigFilePath,true,finalOnly:true));
+                    return true;
+                }
                 if(c.target==null || !c.allowed.Contains(__instance.ConfigFilePath)) return true;
                 if(c.target.FileName==TranslationJson.EpicId+".cfg" && __instance.ConfigFilePath.EndsWith(c.target.FileName,StringComparison.OrdinalIgnoreCase))
                     c.languageJson?.TryInstall(c.hook);
@@ -269,7 +397,11 @@ namespace Oathforge
                     if(c.SamePath(__instance)) { c.Flush(); c.target=null; }
                     return true;
                 }
-                bool eligible=__instance.SaveOnConfigSet && BindingCaller(c.target,__instance.ConfigFilePath,ReferenceEquals(__instance,c.raftFile));
+                bool eligible=__instance.SaveOnConfigSet &&
+                    (!ReferenceEquals(__instance,c.raftFile) || (c.raftWindow!=null && c.raftWindow.Allowed())) &&
+                    (c.target.Fresh==null || (string.Equals(__instance.ConfigFilePath,c.missingArchitect,StringComparison.OrdinalIgnoreCase) &&
+                    c.target.Fresh.Observe(__instance,__instance.ConfigFilePath))) &&
+                    BindingCaller(c.target,__instance.ConfigFilePath,ReferenceEquals(__instance,c.raftFile));
                 if(!eligible)
                 {
                     // An explicit full save includes all current bindings. Never queue a second
@@ -284,7 +416,7 @@ namespace Oathforge
             catch(Exception){return true;}
         }
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-        internal static bool BindingCaller(BindingTarget target, string path, bool inRaft,MethodBase only=null)
+        internal static bool BindingCaller(BindingTarget target, string path, bool inRaft,MethodBase only=null,bool finalOnly=false)
         {
             bool binding=false;
             // On this Mono build StackTrace constructs StackFrame objects up to
@@ -303,7 +435,7 @@ namespace Oathforge
                 // Never cross a settings notification to reach the ItemStacks
                 // constructor. The generated Save wrapper still has to reach
                 // the existing Save-frame check below on the installed Mono.
-                if(!(only is ConstructorInfo) && method.DeclaringType!=null &&
+                if(!finalOnly && !(only is ConstructorInfo) && method.DeclaringType!=null &&
                    method.Module==typeof(ConfigFile).Module &&
                    method.DeclaringType.Namespace=="BepInEx.Configuration" &&
                    (method.Name=="OnSettingChanged" || method.Name=="set_Value" ||
@@ -325,6 +457,9 @@ namespace Oathforge
             var c=current;
             if(ReferenceEquals(c,null) || !c.active || c.flushing || Thread.CurrentThread!=c.owner) return;
             if(c.loading==SuiteEntry.Earlier)MemoryRequest.OnConfiguration(c.hook);
+            if(c.raftWindow!=null && ReferenceEquals(c.raftWindow.File,__instance))c.raftWindow.Stop();
+            if(c.target?.Fresh!=null && string.Equals(__instance.ConfigFilePath,c.missingArchitect,StringComparison.OrdinalIgnoreCase))
+                c.target.Fresh.Stop();
             if(!c.SamePath(__instance))return;
             if(!ReferenceEquals(c.pending,__instance))c.target=null;
             c.Flush();
@@ -407,6 +542,20 @@ namespace Oathforge
                 languageJson?.TryLibrary(hook);
                 initialReads=namesReader?.Reads ?? 0;
                 target=batch ? BindingTarget.ForLoad(message) : null;
+                if(target?.Loading==FirstPieces.Load && missingArchitect!=null)
+                {
+                    if(FirstPieces.Missing(missingArchitect))
+                    {
+                        allowed.Add(missingArchitect);
+                        target=new BindingTarget(target,new FirstPieces());
+                    }
+                    else target=null;
+                }
+                if(target!=null && !TherzieBindings.Begin(target.Loading,Paths.ConfigPath))
+                {
+                    Logger.LogInfo("Unverified settings header or migration. Standard writes retained for "+target.FileName);
+                    target=null;
+                }
                 if(target==null && batch && BindingTarget.KnownOtherVersion(message))
                     Logger.LogInfo("Version-specific config grouping skipped for "+message.Substring(8)+". Standard writes retained.");
                 if(batch && target?.FileName==BindingScope.Fuel+".cfg")
@@ -440,6 +589,7 @@ namespace Oathforge
                 StreamSuite.End();
                 BundleReads.Active=null;
                 bool clean=message.EndsWith(", 0 skipped, 0 failed)",StringComparison.Ordinal);
+                cleanLoader=clean;
                 bundles?.Report(Logger,clean);
                 if(changes!=null && clean)
                     Logger.LogInfo(changes.Snapshot(Path.Combine(Paths.BepInExRootPath,"cache")));
@@ -532,20 +682,33 @@ namespace Oathforge
             try
             {
                 if(Removing || !Compatible)return;
+                CheckMissedSetup();
                 BeginMenu();
                 if(translations==null)return;
                 try
                 {
                     if(TranslationRows.Active==translations || translations.Install())
-                        scheduled=StartCoroutine(translations.UntilMenu())!=null;
+                        scheduled=StartCoroutine(ObserveMenu(translations.UntilMenu()))!=null;
                 }
                 catch(Exception e){Logger.LogDebug("Translation startup skipped. "+e.GetBaseException().Message);}
                 if(!scheduled)Logger.LogInfo("Standard translation parsing retained.");
             }
             finally
             {
+                // Release the read-only revision even if the menu coroutine
+                // never starts, is cancelled or the loader was incomplete.
+                Recovery.EndReview();
                 MenuNotifications.DropUnused();
-                if(!scheduled)EndTranslations();
+                if(!scheduled){EndTranslations();if(Compatible && cleanLoader)Recovery.Seal();}
+            }
+        }
+        private System.Collections.IEnumerator ObserveMenu(System.Collections.IEnumerator rows)
+        {
+            try { while(rows.MoveNext())yield return rows.Current; }
+            finally
+            {
+                (rows as IDisposable)?.Dispose();
+                if(cleanLoader && isActiveAndEnabled)Recovery.Seal();
             }
         }
         private void BeginMenu()
@@ -613,13 +776,316 @@ namespace Oathforge
         }
         private void OnDisable()
         {
+            Recovery.EndReview();
             try { FinishReads();StartupHelpers.Disable();metadata?.Dispose(); }
             finally { EndMenu(); }
         }
         private void OnDestroy()
         {
             try { StartupHelpers.Disable();metadata?.Dispose(); }
-            finally { try { EndMenu(); } finally { Cleanup(); } }
+            finally { try { EndMenu(); } finally { try { Cleanup(); } finally { Recovery.Stop(); } } }
+        }
+    }
+
+    internal static class RaftEvidence
+    {
+        // Reviewed loader metadata. A competing writer may no longer finish
+        // a registration with exactly one automatic save. Check only when
+        // opening the window or reviewing a possible restart.
+        internal static bool BindOwners(Func<MethodBase,bool> free)
+        {
+            try
+            {
+                var module=typeof(ConfigFile).Module;
+                if(module.ModuleVersionId!=new Guid("fca32019-e8e4-4f4f-9f48-9fcb90a6b753"))return false;
+                for(int row=543;row<=545;++row)
+                {
+                    var bind=module.ResolveMethod(0x06000000+row);
+                    if(bind.DeclaringType!=typeof(ConfigFile) || bind.Name!="Bind" ||
+                        !bind.IsGenericMethodDefinition || !free(bind))return false;
+                }
+                return free(typeof(ConfigFile).GetProperty("Count").GetGetMethod()) &&
+                    free(typeof(ConfigFile).GetProperty("SaveOnConfigSet").GetGetMethod());
+            }
+            catch(Exception){return false;}
+        }
+        // Keep the actual entries so rechecking an opt-out does not enumerate
+        // the configuration, split strings, hash code or access disk per bind.
+        internal sealed class Window
+        {
+            private ConfigEntry<bool> batch,group,adapt;
+            private ConfigEntry<string> files;
+            private string selected;
+            private int lastCount;
+            private bool stopped;
+            internal ConfigFile File {get;private set;}
+            internal int Missed {get;private set;}
+            internal static Window Open(ConfigFile options,ConfigFile file,bool adaptive)
+            {
+                var window=new Window{File=file,lastCount=file.Count};
+                if(!options.TryGetEntry("Startup","BatchBindings",out window.batch) ||
+                    !options.TryGetEntry("Startup","GroupRaftHelper",out window.group) ||
+                    !options.TryGetEntry("Startup","Files",out window.files) ||
+                    (adaptive && !options.TryGetEntry("Adaptive","Enabled",out window.adapt)))return null;
+                window.selected=window.files.Value;
+                if(window.selected==null || !Array.Exists(window.selected.Split(','),name=>
+                    name.Trim().Equals(RaftFamily.Key+".cfg",StringComparison.OrdinalIgnoreCase)))return null;
+                return window.Allowed()?window:null;
+            }
+            internal void Stop(){stopped=true;}
+            internal bool Allowed()
+            {
+                try
+                {
+                    if(!stopped && batch.Value && group.Value && (adapt==null || adapt.Value) &&
+                        File.SaveOnConfigSet && files.Value==selected)return true;
+                }
+                catch(Exception){ }
+                stopped=true;
+                return false;
+            }
+            internal void Observe(bool finalBind)
+            {
+                if(!Allowed() || !finalBind || Missed>=2)return;
+                int count=File.Count;
+                if(count<=lastCount)return;
+                lastCount=count;
+                ++Missed;
+            }
+            internal bool Confirmed()
+            {
+                try
+                {
+                    var config=batch.ConfigFile;
+                    return Missed>=2 && Allowed() && File.Count>=lastCount &&
+                        ReferenceEquals(config[batch.Definition],batch) &&
+                        ReferenceEquals(config[group.Definition],group) &&
+                        ReferenceEquals(config[files.Definition],files) &&
+                        (adapt==null || ReferenceEquals(config[adapt.Definition],adapt));
+                }
+                catch(Exception){return false;}
+            }
+        }
+        internal static int Avoided(int requests,int flushes) =>
+            requests>0 && flushes>=0 && flushes<requests ? requests-flushes : 0;
+
+        // The RAFT startup switch belongs to the second Oathforge plugin.
+        // Reading the live value alone misses edits made without a Reload.
+        internal static Func<bool> OwnerGate(ConfigFile options,string groupingPath,Func<bool> present)
+        {
+            try
+            {
+                if(!present() || !options.TryGetEntry<bool>("Startup","RaftConfig",out var enabled) ||
+                    !enabled.Value)return null;
+                string path=options.ConfigFilePath;
+                var same=AtNotice(path,groupingPath);
+                if(same==null)return null;
+                bool startup=false,found=false;
+                using(var reader=new StreamReader(path))
+                {
+                    if(reader.BaseStream.Length>4194304)return null;
+                    string line;
+                    while((line=reader.ReadLine())!=null)
+                    {
+                        line=line.Trim();
+                        if(line.Length==0 || line[0]=='#')continue;
+                        if(line[0]=='['){startup=line=="[Startup]";continue;}
+                        int at=line.IndexOf('=');
+                        if(!startup || at<1 || line.Substring(0,at).Trim()!="RaftConfig")continue;
+                        if(found || !bool.TryParse(line.Substring(at+1).Trim(),out var value) || !value)return null;
+                        found=true;
+                    }
+                }
+                if(!found || !same())return null;
+                bool retired=false;
+                return ()=>{
+                    if(retired)return false;
+                    try
+                    {
+                        if(present() && enabled.Value && options.TryGetEntry<bool>("Startup","RaftConfig",out var current) &&
+                            ReferenceEquals(current,enabled) && same())return true;
+                    }
+                    catch(Exception){ }
+                    retired=true;
+                    return false;
+                };
+            }
+            catch(Exception){return null;}
+        }
+
+        // A newly created RAFT config can grow a second time in menu registration.
+        // Only accept a strict extension of the original bound settings. Nothing
+        // here calls a serializer, writes a setting or replays registration.
+        internal static Func<bool> ForRegistration(ConfigFile file,string optionsPath,Func<Type> reviewed)
+        {
+            string path=file.ConfigFilePath;
+            var check=AtNotice(path,optionsPath);
+            if(check==null)return null;
+            string options=Stamp(optionsPath);
+            var registry=reviewed?.Invoke();
+            var initial=registry!=null?Bindings(file,null,null):null;
+            bool stopped=options==null || !check(),extended=false;
+            return ()=>{
+                if(stopped)return false;
+                try
+                {
+                    if(check())
+                    {
+                        if(!extended || (reviewed()==registry && Bindings(file,initial,registry)!=null))return true;
+                        stopped=true;
+                        return false;
+                    }
+                    stopped=true;
+                    if(extended || initial==null || file.Count<=initial.Count || options!=Stamp(optionsPath) ||
+                       reviewed==null || reviewed()!=registry)return false;
+                    var stable=AtNotice(path,optionsPath);
+                    if(stable==null)return false;
+                    var current=Bindings(file,initial,registry);
+                    if(current==null || current.Count<=initial.Count)return false;
+                    foreach(var prior in initial)
+                        if(!current.TryGetValue(prior.Key,out var digest) || prior.Value!=digest)return false;
+                    if(!stable() || options!=Stamp(optionsPath))return false;
+                    check=stable;extended=true;stopped=false;
+                    return true;
+                }
+                catch(Exception){stopped=true;return false;}
+            };
+        }
+        // The verified registry stores the ConfigEntry references it actually
+        // bound. Check them after the menu pass, without invoking registration,
+        // a third-party converter, a custom collection, or an entry serializer.
+        private static Dictionary<string,ConfigEntryBase> RegistrationEntries(Type type,ConfigFile file)
+        {
+            const BindingFlags fields=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.DeclaredOnly;
+            const BindingFlags members=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.DeclaredOnly;
+            object Read(string name)=>type.GetField(name,fields)?.GetValue(null);
+            if(!ReferenceEquals(Read("_config"),file) || !Equals(Read("_finalized"),true))return null;
+            var result=new Dictionary<string,ConfigEntryBase>(StringComparer.Ordinal);
+            void Exclusion(string name,string key)
+            {
+                if(Read(name) is ConfigEntry<string> item && item.GetType()==typeof(ConfigEntry<string>) &&
+                   item.Value==string.Empty)result.Add("PrefabRegistry\0"+key,item);
+            }
+            Exclusion("_excludedPrefabNamesCsv","ExcludedPrefabs");
+            Exclusion("_excludedPrefabRegexCsv","ExcludedPrefabRegex");
+            bool Collect(string field,string section)
+            {
+                if(!(Read(field) is System.Collections.IDictionary values))return false;
+                var t=values.GetType();
+                if(!t.IsGenericType || t.GetGenericTypeDefinition()!=typeof(Dictionary<,>) ||
+                    t.GetGenericArguments()[0]!=typeof(string) || values.Count>8192)return false;
+                var node=t.GetGenericArguments()[1];
+                var enabled=node.GetField("EnabledConfig",members);
+                var name=node.GetField("Name",members);
+                if(enabled?.FieldType!=typeof(ConfigEntry<bool>) || name?.FieldType!=typeof(string))return false;
+                foreach(System.Collections.DictionaryEntry pair in values)
+                {
+                    var value=enabled.GetValue(pair.Value);
+                    if(value==null)continue;
+                    if(value.GetType()!=typeof(ConfigEntry<bool>))return false;
+                    var id=name.GetValue(pair.Value) as string;
+                    if(string.IsNullOrEmpty(id))return false;
+                    result.Add(section+"\0"+id,(ConfigEntry<bool>)value);
+                }
+                return true;
+            }
+            return Collect("_prefabEntries","Prefabs") && Collect("_pieceEntries","Pieces")?result:null;
+        }
+        private static Dictionary<string,string> Bindings(ConfigFile file,Dictionary<string,string> prior,Type registry)
+        {
+            try
+            {
+                if(file.Count<2 || file.Count>8192)return null;
+                var additions=prior!=null?RegistrationEntries(registry,file):null;
+                if(prior!=null && additions==null)return null;
+                var expected=new Dictionary<string,ConfigDefinition>(StringComparer.Ordinal);
+                foreach(var key in file.Keys)
+                    expected.Add(key.Section+"\0"+key.Key,key);
+                var result=new Dictionary<string,string>(StringComparer.Ordinal);
+                using(var sha=System.Security.Cryptography.SHA256.Create())
+                using(var reader=new StreamReader(file.ConfigFilePath))
+                {
+                    if(reader.BaseStream.Length>4194304)return null;
+                    string section=null,line;
+                    while((line=reader.ReadLine())!=null)
+                    {
+                        var clean=line.Trim();
+                        if(clean.Length==0 || clean[0]=='#')continue;
+                        if(clean.Length>=2 && clean[0]=='[' && clean[clean.Length-1]==']')
+                        {section=clean.Substring(1,clean.Length-2);continue;}
+                        int eq=clean.IndexOf('=');
+                        if(section==null || eq<1)return null;
+                        string id=section+"\0"+clean.Substring(0,eq).Trim();
+                        if(!expected.TryGetValue(id,out var definition))return null;
+                        expected.Remove(id);
+                        if(prior!=null && !prior.ContainsKey(id))
+                        {
+                            if(!additions.TryGetValue(id,out var entry) || !ReferenceEquals(file[definition],entry) ||
+                                !ReferenceEquals(entry.ConfigFile,file))return null;
+                            string value=entry is ConfigEntry<bool> toggle?(toggle.Value?"true":"false"):string.Empty;
+                            if(line!=definition.Key+" = "+value)return null;
+                        }
+                        result.Add(id,RecoveryBook.Token(line,sha));
+                    }
+                    return expected.Count==0 && result.Count==file.Count?result:null;
+                }
+            }
+            catch(Exception){return null;}
+        }
+
+        // A same-size edit can retain both original header lines. Compare
+        // bounded, memory-only hashes at the two decision points, never on
+        // each frame or bind. No values or setting hashes enter the ledger.
+        internal static Func<bool> AtNotice(string raftPath,string optionsPath)
+        {
+            string raft=Stamp(raftPath),options=Stamp(optionsPath);
+            if(raft==null || options==null)return null;
+            return ()=>raft==Stamp(raftPath) && options==Stamp(optionsPath);
+        }
+        private static string Stamp(string path)
+        {
+            try
+            {
+                if((File.GetAttributes(path)&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)return null;
+                using(var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
+                using(var hash=System.Security.Cryptography.SHA256.Create())
+                    return input.Length>0 && input.Length<=4194304 ? Convert.ToBase64String(hash.ComputeHash(input)) : null;
+            }
+            catch(Exception){return null;}
+        }
+        internal static bool Eligible(string path,string release,int missed,bool verified)
+        {
+            if(!verified || missed<2 || string.IsNullOrEmpty(path) ||
+                (release!="6.0.4" && release!="5.1.4"))return false;
+            try
+            {
+                if(Path.GetFileName(path)!=RaftFamily.Key+".cfg" ||
+                   (File.GetAttributes(path)&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)return false;
+                using(var input=new StreamReader(path))
+                {
+                    if(input.BaseStream.Length>4194304)return false;
+                    if(input.ReadLine()!="## Settings file was created by plugin ValheimRAFT v"+release ||
+                        input.ReadLine()!="## Plugin GUID: "+RaftFamily.Key)return false;
+                    // A truncated or replaced file can retain a valid header.
+                    // Require two distinct serialized settings, not comments,
+                    // duplicate lines or an empty section.
+                    string section=null,firstSection=null,firstKey=null,line;
+                    while((line=input.ReadLine())!=null)
+                    {
+                        line=line.Trim();
+                        if(line.Length==0 || line[0]=='#')continue;
+                        if(line.Length>2 && line[0]=='[' && line[line.Length-1]==']'){section=line;continue;}
+                        int at=line.IndexOf('=');
+                        if(section==null || at<1)continue;
+                        string key=line.Substring(0,at).Trim();
+                        if(key.Length==0)continue;
+                        if(firstKey==null){firstSection=section;firstKey=key;}
+                        else if(key!=firstKey || section!=firstSection)return true;
+                    }
+                    return false;
+                }
+            }
+            catch(Exception){return false;}
         }
     }
 }

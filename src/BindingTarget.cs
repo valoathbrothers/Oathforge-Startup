@@ -8,9 +8,14 @@ namespace Oathforge
     internal sealed class BindingTarget
     {
         internal readonly string FileName, Loading;
-        internal bool NeedsParent => FileName=="shudnal.TradersExtended.cfg";
+        internal bool NeedsParent => FileName=="shudnal.TradersExtended.cfg" || FileName==RaftFamily.Key+".cfg";
         private readonly Guid module;
-        private static readonly Guid Helper = new Guid("9c616410-1a39-4865-a683-7a2e3743a904");
+        internal readonly FirstPieces Fresh;
+        internal BindingTarget(BindingTarget original,FirstPieces fresh)
+        {
+            if(original.Loading!=FirstPieces.Load || fresh==null)throw new ArgumentException();
+            FileName=original.FileName; Loading=original.Loading; module=original.module; Fresh=fresh;
+        }
         private BindingTarget(string id, string titleAndVersion, string mvid)
         {
             FileName = id + ".cfg";
@@ -24,6 +29,9 @@ namespace Oathforge
             new BindingTarget("Therzie.Library","TherzieLibrary 1.0.0","2e26dc12-7e3f-4821-b786-3841bab06706"),
             new BindingTarget("Therzie.Warfare","Warfare 2.0.0","b3e58d0e-1f6e-412c-b864-f5da61480617"),
             new BindingTarget("Therzie.Monstrum","Monstrum 1.7.0","04fb4363-eb91-4681-8989-4922509c3288"),
+            new BindingTarget("Therzie.Library","TherzieLibrary 1.0.2",TherzieBindings.Library),
+            new BindingTarget("Therzie.Warfare","Warfare 2.0.1",TherzieBindings.Warfare),
+            new BindingTarget("Therzie.Monstrum","Monstrum 1.7.1",TherzieBindings.Monstrum),
             new BindingTarget("soloredis.rtdlegends", "RtDLegends 1.4.5", "6bd5c2b0-5f32-4c2e-acad-e8e5239cc706"),
             new BindingTarget("soloredis.rtdocean", "RtDOcean 2.3.5", "90271200-2c83-4bf3-981e-ca3bc4d5a224"),
             new BindingTarget("soloredis.rtdbiomes", "RtDBiomes 3.2.8", "18418abe-4d00-4345-8ce5-322d34b9a934"),
@@ -34,7 +42,8 @@ namespace Oathforge
             new BindingTarget("Therzie.Armory", "Armory 1.4.3", "f1036390-0b10-4fbc-af15-901a45814f13"),
             new BindingTarget("blacks7ar.MagicPlugin", "MagicPlugin 2.2.2", "54162f35-ce8b-4fc7-9051-df9e944991b0"),
             new BindingTarget("randyknapp.mods.epicloot", "Epic Loot 0.16.3", "56d9b7ee-ff22-4e70-83e5-f84c96a431ba"),
-            new BindingTarget("zolantris.ValheimRAFT", "ValheimRAFT 5.1.4", "a97e7d60-1119-4204-b2c4-4f74185d14a8"),
+            new BindingTarget(RaftFamily.Key, "ValheimRAFT 5.1.4", RaftFamily.V5),
+            new BindingTarget(RaftFamily.Key, "ValheimRAFT 6.0.4", RaftFamily.V6),
             new BindingTarget("net.mtnewton.itemstacks", "ItemStacks 1.2.0", "fbc45e4a-8e75-45a2-8185-94dd8720b5b5"),
             new BindingTarget("vapok.mods.adventurebackpacks", "Adventure Backpacks 2.4.12", "b564285b-f97a-48ae-9e19-7f1ecc86165d"),
             new BindingTarget("Therzie.Monstrum", "Monstrum 1.6.1", "70e6aab1-5931-4101-b681-3d1a85403a06"),
@@ -54,6 +63,15 @@ namespace Oathforge
         internal bool MatchesCaller(string path, string root, MethodBase caller, bool inRaft,MethodBase parent=null)
         {
             if (caller == null) return false;
+            if(Fresh!=null)return Matches(path,root,caller.Module.ModuleVersionId) && Fresh.Binder(caller);
+            // Do not fall through to the broad direct-module test on mixed installations.
+            if (TherzieBindings.Current(module)) return TherzieBindings.Allows(module,path,root,caller);
+            if (FileName==RaftFamily.Key+".cfg")
+            {
+                if(!inRaft || !Matches(path,root,module))return false;
+                if(caller.Module.ModuleVersionId==module)return RaftFamily.For(module)?.RecipeCaller(caller)==true;
+                return RaftFamily.For(module)?.SharedCaller(caller,parent)==true;
+            }
             if(StartupHelpers.Library(this,path,root,caller))return true;
             var id = caller.Module.ModuleVersionId;
             if (Matches(path, root, id)) return true;
@@ -70,15 +88,7 @@ namespace Oathforge
                     helper[4].ParameterType==typeof(BepInEx.Configuration.ConfigDescription) &&
                     owner[3].ParameterType==helper[4].ParameterType;
             }
-            return inRaft && IsRaftHelper(id, caller.DeclaringType?.FullName, caller.Name,
-                caller.IsStatic, caller.GetParameters().Length) && Matches(path, root, module);
-        }
-
-        internal bool IsRaftHelper(Guid id, string type, string method, bool isStatic, int parameters)
-        {
-            return FileName == "zolantris.ValheimRAFT.cfg" && id == Helper &&
-                type == "Zolantris.Shared.BepInExConfigUtils" && method == "BindUnique" &&
-                isStatic && parameters == 7;
+            return false;
         }
 
         internal static bool IsKnown(string filename)

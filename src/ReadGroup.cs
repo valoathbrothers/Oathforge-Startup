@@ -40,6 +40,24 @@ namespace Oathforge
                 "More_World_Locations_AIO.assets.vendornpc","More_World_Locations_AIO.Prefabs","LoadPrefabBundles",141,50,true),
             new OriginalRead(4,"ValheimVehicles","a97e7d60-1119-4204-b2c4-4f74185d14a8",39939584,38416873,
                 "valheim-vehicles","ValheimVehicles.Prefabs.PrefabRegistryController","LoadAssetBundleFromResources",143,123,false));
+        // 5.4.0 retained the original vendor request. Keep its window independent
+        // of the new vehicle loader and its extra shader bundle.
+        internal static readonly ReadGroup Locations54=new ReadGroup(
+            "More_World_Locations_AIO",new[]{"warpalicious.More_World_Locations_AIO"},new[]{"5.4.0"},
+            new OriginalRead(0,"More_World_Locations_AIO","31727763-8d68-4f28-85b3-a46bc56e325f",10022400,8665203,
+                "More_World_Locations_AIO.assets.vendornpc","More_World_Locations_AIO.Prefabs","LoadPrefabBundles",141,50,true));
+        // Only queue the reviewed primary bundle. 6.0.4 also calls this helper
+        // for shaders, which must always pass through the original stream.
+        internal static readonly ReadGroup Vessels604=new ReadGroup(
+            "More_World_Locations_AIO",
+            new[]{"warpalicious.More_World_Locations_AIO","zolantris.ZdoWatcher","zolantris.DynamicLocations","zolantris.ValheimRAFT"},
+            new[]{"5.4.0","1.2.0","1.2.0","6.0.4"},
+            Locations54.Reads[0],
+            new OriginalRead(3,"ValheimVehicles","ee6dc9d2-94f1-44de-aa25-158972b51f2f",69856256,66675146,
+                "valheim-vehicles","ValheimVehicles.Prefabs.PrefabRegistryController","LoadAssetBundleFromStreamRetained",55,8,false));
+        private static readonly ReadGroup Observed604=Vessels604.Lead("ValPerfMonitor","valheimmods.ValPerfMonitor","1.6.1");
+        private static readonly ReadGroup Monstrum604=Vessels604.Lead("Monstrum","Therzie.Monstrum","1.7.1");
+        private static readonly ReadGroup Recorded604=Observed604.Lead("Monstrum","Therzie.Monstrum","1.7.1");
         internal readonly bool LoadsLibrary;
         private static readonly ReadGroup[] starts={
             // A longer lead needs the same checked chain as the smaller
@@ -47,6 +65,13 @@ namespace Oathforge
             Harvest.Lead("Craft From Containers","aedenthorn.CraftFromContainers","4.1.0"),
             Builders.Lead("Oathforge Startup Public",Plugin.Id,Plugin.Version),
             Harvest, Builders, Boats,
+            Recorded604.Lead("Armory","Therzie.Armory","1.5.0"),
+            Monstrum604.Lead("Armory","Therzie.Armory","1.5.0"),
+            Recorded604,Monstrum604,
+            Observed604,Vessels604,
+            Locations54.Lead("Monstrum","Therzie.Monstrum","1.7.1"),
+            Locations54.Lead("ValPerfMonitor","valheimmods.ValPerfMonitor","1.6.1"),
+            Locations54,
             // Without ValPerfMonitor, one verified plugin still runs before the
             // location and vessel pair. The original request, owner, name and
             // fallback checks apply unchanged. No dependency on Monstrum.
@@ -132,6 +157,7 @@ namespace Oathforge
         internal readonly Guid Module;
         internal readonly bool Library;
         internal bool Vehicles=>Name=="ValheimVehicles";
+        internal bool RetainedVehicle=>Vehicles && Method=="LoadAssetBundleFromStreamRetained" && Size==66675146;
         internal bool Locations=>Name=="More_World_Locations_AIO";
         private readonly int length,offset;
         internal OriginalRead RelativeTo(int start)
@@ -163,7 +189,21 @@ namespace Oathforge
                 var host=Locations?mod.GetType("More_World_Locations_AIO.More_World_Locations_AIOPlugin"):t;
                 if(Locations && !c.Body.Instructions.Any(i=>i.Offset==40 && (i.Operand as string)==Label))return -1;
                 var a=host?.Methods.SingleOrDefault(x=>x.Name==trigger);
-                if(a==null || !a.HasBody || a.Body.Instructions.Count(i=>i.Operand==c)!=1)return -1;
+                if(a==null || !a.HasBody)return -1;
+                if(RetainedVehicle)
+                {
+                    var reader=t.Methods.SingleOrDefault(x=>x.Name=="LoadAssetBundleFromResources");
+                    if(reader==null || !reader.HasBody || reader.Body.CodeSize!=127 || a.Body.CodeSize!=190 ||
+                       reader.Body.Instructions.Count(i=>i.Offset==116 && i.Operand is MethodReference read &&
+                            read.Name=="GetManifestResourceStream" && read.Parameters.Count==1)!=1 ||
+                       reader.Body.Instructions.Count(i=>i.Offset==121 && i.Operand==c)!=1 ||
+                       a.Body.Instructions.Count(i=>i.Offset==76 && i.Operand as string==Resource)!=1 ||
+                       a.Body.Instructions.Count(i=>i.Offset==82 && i.Operand==reader)!=1 ||
+                       a.Body.Instructions.Count(i=>i.Offset==92 && i.Operand as string=="valheim-vehicles-shaders")!=1 ||
+                       a.Body.Instructions.Count(i=>i.Offset==98 && i.Operand is MethodReference shader &&
+                           shader.Name=="LoadOptionalAssetBundleFromResources")!=1)return -1;
+                }
+                else if(a.Body.Instructions.Count(i=>i.Operand==c)!=1)return -1;
                 return SuiteEntry.DirectoryOffset(mod,f,Resource,Size);
             }
         }

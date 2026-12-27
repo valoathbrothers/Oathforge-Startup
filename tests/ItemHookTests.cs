@@ -24,11 +24,11 @@ static class ItemHookTests
             }
             return null;
         };
-        try{Verify(args[0],args[3]);Console.WriteLine("Item callback guard checks passed "+count);return 0;}
+        try{Verify(args[0],args[3],args.Length>4?args[4]:null);Console.WriteLine("Item callback guard checks passed "+count);return 0;}
         catch(Exception e){Console.Error.WriteLine(e);return 1;}
     }
 
-    static void Verify(string dll,string source)
+    static void Verify(string dll,string source,string monitorSource)
     {
         var helper=Assembly.LoadFrom(dll).GetType("Oathforge.StartupHelpers",true);
         var profiler=Assembly.LoadFrom(source).GetType("LoadTimeProfiler.DeepLobbyAttributionProfiler",true);
@@ -141,6 +141,41 @@ static class ItemHookTests
         Check(!Matches(Pair(new[]{left},new[]{right}),false),"duplicate setup");
         Check(!Matches(Pair(new[]{first},new[]{last}),false),"timer before listener");
         Check(Matches(Pair(prefixes,ends)),"reviewed callback pair rejected");
+        if(monitorSource!=null){
+            const string observer="valheimmods.ValPerfMonitor.loadpatches";
+            var watch=Assembly.LoadFrom(monitorSource).GetType("ValPerfMonitor.LoadPatches",true);
+            var enter=watch.GetMethod("Prefix",NonPublicStatic);
+            var exit=watch.GetMethod("Finalizer",NonPublicStatic);
+            foreach(var mine in new[]{0,1}){
+                int vm=1-mine;
+                var p=new Patch[3];var f=new Patch[3];
+                p[mine]=Hook(begin,self,mine,400);
+                f[mine]=Hook(end,self,mine,400);
+                p[vm]=Hook(enter,observer,vm,800);
+                f[vm]=Hook(exit,observer,vm,0);
+                p[2]=Hook(pre,timer,2,int.MaxValue);
+                f[2]=Hook(fin,timer,2,int.MinValue);
+                Check(Matches(Pair(p,f)),"both timing pairs");
+                Check(!Matches(Pair(p,f),false),"three pairs without listener");
+                foreach(var side in new[]{p,f})
+                    for(int i=0;i<3;i++){
+                        var old=side[i];var fn=old.PatchMethod;var id=old.owner;int priority=old.priority;
+                        foreach(var wrong in new[]{Hook(fn,id,3,priority),Hook(fn,id,i,priority^1),
+                            Hook(fn,"unknown",i,priority),Hook(fn,id,i,priority,true),
+                            Hook(fn,id,i,priority,false,"external"),Hook(fn,id,i,priority,false,null,"external"),
+                            Hook(side[(i+1)%3].PatchMethod,id,i,priority),side[(i+1)%3]}){
+                            side[i]=wrong;
+                            Check(!Matches(Pair(p,f)),"changed timing chain");
+                        }
+                        side[i]=old;
+                    }
+                Check(!Matches(new Patches(p,new[]{left},empty,f,empty)),"extra observer postfix");
+                Check(!Matches(new Patches(p,empty,new[]{left},f,empty)),"extra observer rewrite");
+                Check(!Matches(new Patches(p,empty,empty,f,new[]{left})),"extra observer IL hook");
+                Check(!Matches(Pair(new[]{p[0],p[1],p[2],p[2]},new[]{f[0],f[1],f[2],f[2]})),"fourth timer");
+                Check(Matches(Pair(p,f)),"both pairs restored");
+            }
+        }
         Check(!Matches(Pair(prefixes,ends),false),"unexpected existing pair");
         foreach(var ps in new[]{empty,new[]{left},new[]{first},prefixes,new[]{first,left},
             new[]{first,first},new[]{left,left},new[]{left,first,first}})

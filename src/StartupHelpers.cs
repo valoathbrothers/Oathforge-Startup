@@ -67,9 +67,9 @@ namespace Oathforge
         private static bool Bare(Patch p,int index,int priority) =>
             p!=null && p.index==index && p.priority==priority && !p.wrapTryCatch &&
             p.before?.Length==0 && p.after?.Length==0;
-        private static bool Profile(Patch p,bool prefix)
+        private static bool Profile(Patch p,bool prefix,int index=1)
         {
-            if(!Bare(p,1,prefix?int.MaxValue:int.MinValue) || p.owner!=ProfileId)return false;
+            if(!Bare(p,index,prefix?int.MaxValue:int.MinValue) || p.owner!=ProfileId)return false;
             var m=p.PatchMethod;
             if(m==null || !m.IsStatic || !m.IsPrivate || m.IsGenericMethod ||
                m.DeclaringType?.FullName!="LoadTimeProfiler.DeepLobbyAttributionProfiler" ||
@@ -87,6 +87,36 @@ namespace Oathforge
                 a[1].ParameterType==state.MakeByRefType();
             return m.ReturnType==typeof(Exception) && a[0].ParameterType==state && a[0].Name=="__state" &&
                 a[1].ParameterType==typeof(Exception) && a[1].Name=="__exception";
+        }
+        // With both timing tools installed, preserve all three distinct
+        // priorities. These two void callbacks inspect their own timer state.
+        // They neither replace the method result nor edit config files.
+        private static bool ObservedTimer(Patch patch,bool prefix,int index)
+        {
+            if(!Bare(patch,index,prefix?800:0) || !Timer(patch,prefix?"Prefix":"Finalizer"))return false;
+            var m=patch.PatchMethod;
+            if(!m.IsPrivate || m.IsGenericMethod || m.Module.Assembly.IsDynamic ||
+               m.Module.Assembly.FullName!="ValPerfMonitor, Version=1.6.1.0, Culture=neutral, PublicKeyToken=null" ||
+               m.MetadataToken!=(prefix?0x06000498:0x06000499) || !Unmodified(m) ||
+               m.GetMethodBody()?.GetILAsByteArray()?.Length!=(prefix?106:201))return false;
+            var a=m.GetParameters();
+            if(prefix)return a.Length==1 && a[0].ParameterType==typeof(bool).MakeByRefType() &&
+                  a[0].IsOut && a[0].Name=="__state";
+            return a.Length==2 && a[0].ParameterType==typeof(MethodBase) && a[0].Name=="__originalMethod" &&
+                a[1].ParameterType==typeof(bool) && a[1].Name=="__state";
+        }
+        private static bool TimedRegistration(Patches info)
+        {
+            var p=info.Prefixes;var f=info.Finalizers;
+            // The connection timer must arrive last. Only the two startup
+            // pairs may trade registration order. Each must be complete.
+            int mine=p[0]?.owner==Id?0:1;
+            int monitor=1-mine;
+            return Bare(p[mine],mine,400) && Bare(f[mine],mine,400) &&
+                Ours(p[mine],"Begin") && Ours(f[mine],"End") &&
+                ObservedTimer(p[monitor],true,monitor) && ObservedTimer(f[monitor],false,monitor) &&
+                p[monitor].PatchMethod.Module==f[monitor].PatchMethod.Module &&
+                Profile(p[2],true,2) && Profile(f[2],false,2) && p[2].PatchMethod.Module==f[2].PatchMethod.Module;
         }
         internal static bool Unmodified(MethodBase m)
         {
@@ -212,7 +242,8 @@ namespace Oathforge
             if(typeof(Harmony).Module.ModuleVersionId!=new Guid("474744d6-5d8e-460f-a08c-d5fd82b5d65f"))return false;
             if(info==null)return !attached;
             if(info.Transpilers.Count!=0 || info.Postfixes.Count!=0 || info.ILManipulators.Count!=0 ||
-               info.Prefixes.Count!=info.Finalizers.Count || info.Prefixes.Count>(attached?2:1))return false;
+               info.Prefixes.Count!=info.Finalizers.Count || info.Prefixes.Count>(attached?3:1))return false;
+            if(attached && info.Prefixes.Count==3)return TimedRegistration(info);
             if(attached && info.Prefixes.Count==2 && info.Prefixes[1].owner==ProfileId)
             {
                 var before=info.Prefixes[0];var end=info.Finalizers[0];
@@ -279,7 +310,12 @@ namespace Oathforge
             try
             {
                 var info=Harmony.GetPatchInfo(__originalMethod);
-                if(__originalMethod!=target || !Compatible(info,true) || !CanGroup()){logger.LogInfo("Item registration ownership changed.");Stop();return;}
+                if(__originalMethod!=target || !Compatible(info,true) || !CanGroup()){
+                    logger.LogInfo("Item registration ownership changed.");
+                    if(info!=null)logger.LogInfo("Item registration pairs="+info.Prefixes.Count+"/"+info.Finalizers.Count+
+                        " other="+(info.Transpilers.Count+info.Postfixes.Count+info.ILManipulators.Count));
+                    Stop();return;}
+                if(info.Prefixes.Count==3)logger.LogInfo("Item registration verified both timing pairs.");
                 window=new RegistrationWrites(logger,settings,registry,constructor);
                 if(!window.OpenWrites()){logger.LogInfo("Item registration retained standard writes because the writer was unavailable.");window.Dispose();Stop();return;}
                 entered=true;

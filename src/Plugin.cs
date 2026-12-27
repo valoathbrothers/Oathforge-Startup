@@ -15,7 +15,7 @@ namespace Oathforge
     public sealed class Plugin : BaseUnityPlugin
     {
         internal const string Id = "oathforge.startup";
-        internal const string Version = "2.0.0";
+        internal const string Version = "2.5.0";
         internal const string Detector = "dev.zolantris.inventorypatchdetector";
         private RaftConfig raft;
         private SceneBudget budget;

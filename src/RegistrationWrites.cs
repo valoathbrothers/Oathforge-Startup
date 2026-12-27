@@ -51,11 +51,12 @@ namespace Oathforge
             if(!Chainloader.PluginInfos.TryGetValue(Plugin.Detector,out var detector) ||
                !Chainloader.PluginInfos.TryGetValue("zolantris.ValheimRAFT",out var raft) ||
                Chainloader.PluginInfos.ContainsKey("local.raftstartup") ||
-               raft.Instance==null || detector.Instance==null ||
-               raft.Instance.GetType().Module.ModuleVersionId!=new Guid("994c85b1-031c-4e68-b1f2-4b4a18faa9b5"))return null;
+               raft.Instance==null || detector.Instance==null)return null;
             var module=detector.Instance.GetType().Module;
+            var family=RaftFamily.For(module.ModuleVersionId);
             var file=raft.Instance.Config;
-            if(module.ModuleVersionId!=new Guid("a97e7d60-1119-4204-b2c4-4f74185d14a8") ||
+            if(family==null || !family.Host(raft.Instance.GetType().Module,raft.Metadata.Version.ToString()) ||
+               !family.Registration(module) ||
                !string.Equals(path,file.ConfigFilePath,StringComparison.OrdinalIgnoreCase) || !File.Exists(path))return null;
             var game=AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a=>!a.IsDynamic && a.GetName().Name=="assembly_valheim");
             if(game==null || game.ManifestModule.ModuleVersionId!=new Guid("b3cf4adf-0876-4019-8324-77f50fd4f5af"))return null;

@@ -125,6 +125,16 @@ internal static class ReadPlanTests
     static void VerifiedSequence(Assembly lib)
     {
         var lead=lib.GetType("Oathforge.LanguageLead",true);
+        var reviewed=lead.GetMethod("ReviewedModule",Static);
+        var reviewedId=new Guid("ee6dc9d2-94f1-44de-aa25-158972b51f2f");
+        bool vehicle(int index,Guid id,string name,long size)
+            =>(bool)reviewed.Invoke(null,new object[]{index,id,name,size});
+        Check(vehicle(4,reviewedId,"ValheimVehicles",69856256L));
+        Check(vehicle(4,new Guid("a97e7d60-1119-4204-b2c4-4f74185d14a8"),"ValheimVehicles",39939584L));
+        Check(!vehicle(4,reviewedId,"ValheimVehicles",69856255L));
+        Check(!vehicle(4,reviewedId,"Renamed",69856256L));
+        Check(!vehicle(5,reviewedId,"ValheimVehicles",69856256L));
+        Check(!vehicle(4,Guid.Empty,"ValheimVehicles",69856256L));
         var fits=lead.GetMethod("Fits",Static);
         var entries=((Array)lead.GetField("steps",Static).GetValue(null)).Cast<object>().ToArray();
         var inputs=(IDictionary)Activator.CreateInstance(table);
@@ -144,7 +154,8 @@ internal static class ReadPlanTests
             Check((Guid)Get(e,"Module")!=Guid.Empty && (string)Get(e,"Announcement")=="["+name+" "+version+"] ("+id+")");
             inputs.Add(id,row);
         }
-        var observed=Activator.CreateInstance(lead,All,null,new object[]{ids,ids},null);
+        var observed=Activator.CreateInstance(lead,All,null,new object[]{ids,ids,
+            entries.Select(x=>(Guid)Get(x,"Module")).ToArray()},null);
         var stage=lead.GetProperty("Starting",All);
         for(int at=-1;at<=11;at++){
             lead.GetField("index",All).SetValue(observed,at);
@@ -231,6 +242,34 @@ internal static class ReadPlanTests
             Check(ok(sorted,seen));
         }
     }
+    static void CheckArmory(Assembly lib)
+    {
+        var suite=lib.GetType("Oathforge.SuiteEntry",true);
+        var first=suite.GetField("ValheimArmory",Static).GetValue(null);
+        var newer=suite.GetField("Armory139",Static).GetValue(null);
+        var optional=dependency.GetNestedType("DependencyFlags",BindingFlags.Public|BindingFlags.NonPublic);
+        const string extension="MidnightsFX.ValheimArmoryEvolution";
+        object Dep(string id,int flag)=>Activator.CreateInstance(dependency,new object[]{id,Enum.ToObject(optional,flag)});
+        var libDep=Dep("com.jotunn.jotunn",1);
+        var soft=Dep(extension,2);
+        bool ok(object version,string[] extra,params object[] deps)
+        {
+            var list=Array.CreateInstance(dependency,deps.Length);
+            for(int j=0;j<deps.Length;++j)list.SetValue(deps[j],j);
+            return (bool)suite.GetMethod("ArmoryDependencies",All).Invoke(version,new object[]{list,new Version(2,30,3),extra});
+        }
+        var none=new string[0];
+        Check(ok(first,none,libDep));
+        Check(!ok(first,none,libDep,soft));
+        Check(ok(newer,none,libDep,soft));
+        Check(ok(newer,none,soft,libDep));
+        Check(!ok(newer,none,libDep));
+        Check(!ok(newer,new[]{extension},libDep,soft));
+        Check(!ok(newer,new[]{extension.ToLowerInvariant()},libDep,soft));
+        Check(!ok(newer,none,libDep,Dep(extension,1)));
+        Check(!ok(newer,none,libDep,Dep(extension+"2",2)));
+        Check(!ok(newer,none,libDep,soft,soft));
+    }
     static void Main(string[] args)
     {
         var loader=Assembly.LoadFrom(Path.Combine(args[1],"BepInEx.dll"));
@@ -250,17 +289,20 @@ internal static class ReadPlanTests
         Check(groups.Length>=13);
         foreach(var g in groups)Exercise(g);
         LanguageLead();
+        CheckArmory(lib);
         VerifiedSequence(lib);
         var check=lib.GetType("Oathforge.ReadPredecessors",true);
         var members=(Array)check.GetField("supported",Static).GetValue(null);
         var match=check.GetMethod("Matches",Static);
-        Check(members.Length==22);
+        Check(members.Length==27);
         var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var modules=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach(var entry in members){
             string id=(string)Get(entry,"Id"),title=(string)Get(entry,"Title"),version=(string)Get(entry,"Version");
             Guid module=(Guid)Get(entry,"Module");
             bool accepts(string k,string t,string v,Guid a)=>(bool)match.Invoke(null,new object[]{k,t,v,a});
-            Check(module!=Guid.Empty && title.Length>0 && seen.Add(id));
+            Check(module!=Guid.Empty && title.Length>0 && modules.Add(id+"@"+version+"@"+module));
+            seen.Add(id+"@"+version);
             Check(accepts(id,title,version,module));
             Check(!accepts(id,title,version,Guid.Empty));
             var bytes=module.ToByteArray();
@@ -274,7 +316,9 @@ internal static class ReadPlanTests
             Check(!accepts(id,title,version+".1",module));
         }
         foreach(var g in groups){
-            foreach(string id in (string[])Get(g,"Ids"))Check(seen.Contains(id));
+            var ids=(string[])Get(g,"Ids");
+            var versions=(string[])Get(g,"Versions");
+            for(int i=0;i<ids.Length;i++)Check(seen.Contains(ids[i]+"@"+versions[i]));
         }
         Console.WriteLine("Compiled read order checks passed "+checks);
     }

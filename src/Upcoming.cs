@@ -73,6 +73,7 @@ namespace Oathforge
             var plan=ReadSchedule.Create(TypeLoader.LoadAssemblyCache<PluginInfo>("chainloader"),root,Paths.ProcessName);
             var next=ReadGroup.Select(window,plan,Chainloader.PluginInfos.Keys,root,out windows);
             if(next==null)return;
+            if(next.Ids[0]=="Therzie.Armory" && (SystemInfo.systemMemorySize<24000 || Environment.ProcessorCount<8))return;
             var verified=ReadPredecessors.Check(plan,root,next.Ids);
             if(verified==null)return;
             proof=verified;
@@ -146,6 +147,27 @@ namespace Oathforge
             var caller=module.GetType(t.read.Type,true).GetMethod(t.read.Method,
                 BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance|BindingFlags.Static);
             if(!Free(caller))return false;
+            if(t.read.RetainedVehicle)
+            {
+                const BindingFlags flags=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance|BindingFlags.Static;
+                var host=caller.DeclaringType;
+                var source=host.GetMethod("LoadAssetBundleFromResources",flags);
+                var init=host.GetMethod("InitValheimVehiclesAssetBundle",flags);
+                if(source==null || init==null || !Free(source) || !Free(init))return false;
+                // Do not infer identity from byte count. Require the same three
+                // frames that own the reviewed primary stream. A different helper,
+                // a changed method or an inlined frame takes the normal path.
+                var order=new MethodBase[]{caller,source,init};
+                int index=0;
+                foreach(var frame in new StackTrace(false).GetFrames()??Array.Empty<StackFrame>())
+                {
+                    var method=frame.GetMethod();
+                    if(method?.DeclaringType!=host)continue;
+                    if(!Equals(method,order[index]))return false;
+                    if(++index==order.Length)return true;
+                }
+                return false;
+            }
             if(group.LoadsLibrary && !StreamSuite.ReadyForLibrary(
                 AppDomain.CurrentDomain.GetAssemblies(),out library))return false;
             bool helper=!t.read.Library;
@@ -165,7 +187,7 @@ namespace Oathforge
             var ticket=s.pending[0];
             try
             {
-                if(ticket.read.Locations && input.Length!=ticket.read.Size)return false;
+                if((ticket.read.Locations || ticket.read.RetainedVehicle) && input.Length!=ticket.read.Size)return false;
                 var module=StreamSuite.Source(input);
                 if(module==null || input.Length!=ticket.read.Size || !s.Caller(module,ticket) ||
                     StreamLayout.Inspect(input)!=StreamLayout.Kind.Lzma)

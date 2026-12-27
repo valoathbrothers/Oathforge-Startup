@@ -23,6 +23,9 @@ namespace Oathforge
         internal const string FirstCall="RouteEmbeddedBundlesToSfx";
         internal static readonly SuiteEntry ValheimArmory=new SuiteEntry("ValheimArmory","1.38.1",
             "4e348304-4e74-4705-be94-88c5a2565ff5",30219264,28944204,"MidnightsFX.ValheimArmory");
+        internal static readonly SuiteEntry Armory139=new SuiteEntry("ValheimArmory","1.39.0",
+            "6f939046-48d9-4986-89a7-bad7d4aa2630",37295104,30691921,"MidnightsFX.ValheimArmory");
+        internal bool IsArmory=>this==ValheimArmory || this==Armory139;
         internal const string Jotunn="com.jotunn.jotunn";
         private const string ArmoryResource="ValheimArmory.AssetsEmbedded.vabundle";
         internal readonly string Id,Name,Version,Window;
@@ -48,12 +51,13 @@ namespace Oathforge
         internal const string Earlier="[Dragonlands 1.1.2] (M2Valheim.Dragonlands)";
         internal static string[] PathsFor(Dictionary<string,CachedAssembly<PluginInfo>> cache,
                                           IEnumerable<string> live,string root,string process,bool earlier=false)
-            =>PathsFor(cache,live,root,process,earlier,out _);
+            =>PathsFor(cache,live,root,process,earlier,out _,out _);
         internal static string[] PathsFor(Dictionary<string,CachedAssembly<PluginInfo>> cache,
                                           IEnumerable<string> live,string root,string process,bool earlier,
-                                          out ReadPredecessors dragon)
+                                          out ReadPredecessors dragon,out SuiteEntry selectedArmory)
         {
             dragon=null;
+            selectedArmory=null;
             var plan=ReadSchedule.Create(cache,root,process);
             if(plan==null)return null;
             var info=plan.Info;
@@ -75,20 +79,38 @@ namespace Oathforge
             }
             if(!Consecutive(sorted,live))return null;
             var paths=Members.Select(e=>files[e.Id]).ToList();
-            var optional=ValheimArmory;
+            var optional=info.TryGetValue(Armory139.Id,out var armory) &&
+                armory.Metadata.Version.ToString()==Armory139.Version?Armory139:ValheimArmory;
             int next=Array.IndexOf(sorted,Members[0].Id)+Members.Length;
             if(next<sorted.Length && sorted[next]==optional.Id && live.Contains(Jotunn) &&
                 info.TryGetValue(Jotunn,out var library) && library.Metadata.Version==new Version(2,30,3) &&
                 info.TryGetValue(optional.Id,out var extra) && extra.Metadata.Version.ToString()==optional.Version &&
-                extra.Metadata.Name==optional.Name && extra.Dependencies.Count()==1 &&
-                extra.Dependencies.First().DependencyGUID==Jotunn &&
-                extra.Dependencies.First().Flags==BepInDependency.DependencyFlags.HardDependency &&
-                extra.Dependencies.First().MinimumVersion<=library.Metadata.Version &&
+                extra.Metadata.Name==optional.Name && optional.ArmoryDependencies(extra.Dependencies,
+                    library.Metadata.Version,info.Keys) &&
                 !extra.Processes.Any() && !extra.Incompatibilities.Any() &&
                 CompatibilityInput.Allowed(files[optional.Id],root) &&
                 new FileInfo(files[optional.Id]).Length==optional.FileBytes &&
-                cache[files[optional.Id]].CacheItems.Count==1)paths.Add(files[optional.Id]);
+                cache[files[optional.Id]].CacheItems.Count==1)
+            {
+                selectedArmory=optional;
+                paths.Add(files[optional.Id]);
+            }
             return paths.ToArray();
+        }
+        // 1.39.0 introduced an optional companion. Only the exact declaration
+        // with the companion absent was reviewed for this read. Keep the
+        // ordinary order whenever the companion is installed or metadata drifts.
+        private bool ArmoryDependencies(IEnumerable<BepInDependency> dependencies,Version version,IEnumerable<string> installed)
+        {
+            if(!IsArmory || dependencies==null || version==null || installed==null)return false;
+            var deps=dependencies.ToArray();
+            if(deps.Length!=(this==Armory139?2:1) || deps.Any(d=>d==null))return false;
+            if(deps.Count(d=>d.DependencyGUID==Jotunn && d.Flags==BepInDependency.DependencyFlags.HardDependency &&
+                    d.MinimumVersion<=version)!=1)return false;
+            if(this==ValheimArmory)return true;
+            const string extension="MidnightsFX.ValheimArmoryEvolution";
+            return deps.Count(d=>d.DependencyGUID==extension && d.Flags==BepInDependency.DependencyFlags.SoftDependency)==1 &&
+                !installed.Contains(extension,StringComparer.OrdinalIgnoreCase);
         }
         private const BindingFlags Hidden=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
         private static object Value(object value,string key)=>value.GetType().GetField(key,Hidden).GetValue(value);
@@ -97,7 +119,7 @@ namespace Oathforge
             var t=mod.GetType("ValheimArmory.ValheimArmory");
             var awake=t?.Methods.SingleOrDefault(m=>m.Name=="Awake");
             var read=t?.Methods.SingleOrDefault(m=>m.Name=="LoadAssets");
-            if(awake==null || !awake.HasBody || awake.Body.CodeSize!=327 ||
+            if(awake==null || !awake.HasBody || awake.Body.CodeSize!=(this==Armory139?332:327) ||
                read==null || !read.HasBody || read.Body.CodeSize!=147)return null;
             var ops=awake.Body.Instructions;
             if(ops.Count<10 || ops[8].Operand!=read ||
@@ -135,11 +157,11 @@ namespace Oathforge
                typeof(ModuleDefinition).Module.ModuleVersionId!=new Guid("6034b380-a22b-41a5-96c9-dc29d282c0a9"))return -1;
             using(var mod=ModuleDefinition.ReadModule(file))
             {
-                if(mod.Mvid!=Module || mod.Assembly.Name.Name!=Name || mod.Resources.Count>(this==ValheimArmory?37:4) ||
+                if(mod.Mvid!=Module || mod.Assembly.Name.Name!=Name || mod.Resources.Count>(this==Armory139?38:this==ValheimArmory?37:4) ||
                     ResourcePolicy.Restricted(Name,Module))return -1;
-                string full=this==ValheimArmory?ArmoryName(mod):AnimalName(mod);
+                string full=IsArmory?ArmoryName(mod):AnimalName(mod);
                 if(string.IsNullOrEmpty(full))return -1;
-                expectedName=this==ValheimArmory?"vabundle":full.Substring((Name+".assets.").Length);
+                expectedName=IsArmory?"vabundle":full.Substring((Name+".assets.").Length);
                 return string.IsNullOrEmpty(expectedName)?-1:DirectoryOffset(mod,file,full,Bytes);
             }
         }

@@ -17,6 +17,53 @@ namespace Oathforge
         internal static bool RecognizedSize(int bytes) =>
             bytes==690 || bytes==692 || bytes==701 || bytes==785 || bytes==795 || bytes==797 || bytes==271;
 
+        internal const string Owner="org.bepinex.helpers.LocalizationManager";
+        internal static bool Registration(string owner,int priority,bool postfix,int before,int after) =>
+            owner==Owner && priority==400 && postfix && before==0 && after==0;
+
+        // An unlisted compiler or a new plugin can move the same operation to
+        // another offset. Read IL without invoking its getter or executing the
+        // callback. Only consider modest non-generic static helpers that are
+        // actually registered on the current loader's Localization type.
+        internal static MethodInfo Probe(MethodInfo callback,Type language)
+        {
+            try
+            {
+                if(!Readable(callback) || callback.Name!="LoadLocalization" ||
+                    callback.ReturnType!=typeof(void) || language?.FullName!="Localization")return null;
+                var args=callback.GetParameters();
+                if(args.Length!=2 || args[0].ParameterType!=language || args[1].ParameterType!=typeof(string))return null;
+                var code=PatchProcessor.GetOriginalInstructions(callback);
+                if(Match(code,callback))return callback;
+                // Some implementations delegate this exact search to a local
+                // private method. Require a single direct edge within the same
+                // type and no competing search in the caller.
+                if(code.Exists(i=>IsSearch(i)))return null;
+                var helper=callback.DeclaringType.GetMethod("FindExternalTranslations",Local,null,Type.EmptyTypes,null);
+                if(!Readable(helper) || helper.Module!=callback.Module ||
+                    code.FindAll(i=>Equals(i.operand,helper)).Count!=1 ||
+                    !code.Exists(i=>Call(i,OpCodes.Call,helper)))return null;
+                return Match(PatchProcessor.GetOriginalInstructions(helper),helper)?helper:null;
+            }
+            catch(Exception){return null;}
+        }
+        static bool Readable(MethodInfo method)
+        {
+            if(method==null || !method.IsStatic || method.IsGenericMethod || method.ContainsGenericParameters ||
+                method.DeclaringType?.FullName!="LocalizationManager.Localizer" || method.DeclaringType.IsGenericType ||
+                method.Module.Assembly.IsDynamic || method.Module.ModuleVersionId==Guid.Empty)return false;
+            int n=method.GetMethodBody()?.GetILAsByteArray()?.Length??0;
+            return n>0 && n<=4096;
+        }
+        static bool IsSearch(CodeInstruction i) =>
+            i.operand is MethodInfo m && m.DeclaringType==typeof(Directory) && m.Name==nameof(Directory.GetFiles);
+        internal static bool Match(List<CodeInstruction> code,MethodInfo owner)
+        {
+            if(code==null)return false;
+            int at=code.FindIndex(IsSearch);
+            return at>=9 && at==code.FindLastIndex(IsSearch) && Exact(code,at,owner);
+        }
+
         internal static bool Exact(List<CodeInstruction> code,int at,MethodInfo owner)
         {
             try

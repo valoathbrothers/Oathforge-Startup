@@ -133,6 +133,8 @@ internal static class TestBody
         };
         verify("southsil.SouthsilArmor","3.2.3","c5f0e9ab-5438-4fd2-9d7f-ac8e2f189ecf");
         verify("Therzie.Warfare","2.0.0","b3e58d0e-1f6e-412c-b864-f5da61480617");
+        verify("Therzie.Warfare","2.0.1","e7da2730-8720-47e5-af4e-cf036bb50840");
+        verify("MidnightsFX.ValheimArmory","1.39.0","6f939046-48d9-4986-89a7-bad7d4aa2630");
         verify("MidnightsFX.ValheimArmory","1.38.1","4e348304-4e74-4705-be94-88c5a2565ff5");
         verify("blacks7ar.MagicPlugin","2.2.2","54162f35-ce8b-4fc7-9051-df9e944991b0");
     }

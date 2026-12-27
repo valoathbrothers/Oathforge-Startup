@@ -57,9 +57,11 @@ namespace Oathforge
                 case "southsil.SouthsilArmor":
                     return version==new Version("3.2.3") && module==new Guid("c5f0e9ab-5438-4fd2-9d7f-ac8e2f189ecf");
                 case "Therzie.Warfare":
-                    return version==new Version("2.0.0") && module==new Guid("b3e58d0e-1f6e-412c-b864-f5da61480617");
+                    return version==new Version("2.0.0") && module==new Guid("b3e58d0e-1f6e-412c-b864-f5da61480617") ||
+                        version==new Version("2.0.1") && module==new Guid("e7da2730-8720-47e5-af4e-cf036bb50840");
                 case "MidnightsFX.ValheimArmory":
-                    return version==new Version("1.38.1") && module==new Guid("4e348304-4e74-4705-be94-88c5a2565ff5");
+                    return version==new Version("1.38.1") && module==new Guid("4e348304-4e74-4705-be94-88c5a2565ff5") ||
+                        version==new Version("1.39.0") && module==new Guid("6f939046-48d9-4986-89a7-bad7d4aa2630");
                 case "blacks7ar.MagicPlugin":
                     return version==new Version("2.2.2") && module==new Guid("54162f35-ce8b-4fc7-9051-df9e944991b0");
                 default:return false;

@@ -14,10 +14,17 @@ namespace Oathforge
 {
     // These copies of the localization helper ask for the same recursive list
     // once per language or even per CSV. External file contents always stay live.
-    internal sealed class TranslationFiles : IDisposable
+    internal sealed partial class TranslationFiles : IDisposable
     {
         internal const string Id="oathforge.startup.filenames";
         private static readonly Guid LibraryId=new Guid("2e26dc12-7e3f-4821-b786-3841bab06706");
+        private static bool IsLibrary(Module m) =>
+            m.ModuleVersionId==LibraryId || m.ModuleVersionId==TherzieBindings.LibraryId;
+        private static bool KnownLibraryCode(MethodInfo method) =>
+            method.Module.ModuleVersionId==LibraryId ||
+            (method.Module.ModuleVersionId==TherzieBindings.LibraryId &&
+             method.Module.Assembly.GetName().Name=="TherzieLibrary" &&
+             TherzieBindings.Proof(method.Name,method.GetMethodBody()?.GetILAsByteArray()));
         private static readonly HashSet<Guid> TeleportIds=new HashSet<Guid>{
             new Guid("519694a4-1fb9-4e17-80d8-aef00e54f6e0"),new Guid("ff377c1d-be94-47a5-97c0-e210e8c3afe9"),
             new Guid("5a122ade-6846-4574-ba20-30a8a6bc8bc6"),new Guid("6db1aad5-6815-4d44-ade0-4229169cec49")
@@ -37,6 +44,7 @@ namespace Oathforge
         private readonly ManualLogSource log;
         private readonly string root;
         private readonly Dictionary<string,string[]> results=new Dictionary<string,string[]>(StringComparer.Ordinal);
+        private readonly Dictionary<string,string[]> adaptiveResults=new Dictionary<string,string[]>(StringComparer.Ordinal);
         private readonly HashSet<MethodBase> installed=new HashSet<MethodBase>();
         private IntPtr tree, parent;
         private bool disabled;
@@ -72,9 +80,10 @@ namespace Oathforge
                 m.DeclaringType?.FullName=="ValPerfMonitor.LoadPatches" && m.Name==name &&
                 m.ReturnType==typeof(void);
         }
-        internal static bool Compatible(MethodBase target,bool installed)
+        internal static bool Compatible(MethodBase target,bool installed) =>
+            CompatibleInfo(target,installed,Harmony.GetPatchInfo(target));
+        private static bool CompatibleInfo(MethodBase target,bool installed,Patches info)
         {
-            var info=Harmony.GetPatchInfo(target);
             if(info==null)return !installed;
             if(info.Postfixes.Count!=0 || info.ILManipulators.Count!=0 ||
                 info.Transpilers.Count!=(installed ? 1 : 0) ||
@@ -109,12 +118,12 @@ namespace Oathforge
         private static bool LibrarySearch(MethodInfo target)
         {
             return target!=null && target.IsStatic && !target.IsGenericMethod && target.ReturnType==typeof(void) &&
-                target.Name=="LoadFor" && target.Module.ModuleVersionId==LibraryId &&
+                target.Name=="LoadFor" && KnownLibraryCode(target) &&
                 target.DeclaringType?.FullName=="TherzieLibrary.Localizer" && target.GetMethodBody()?.GetILAsByteArray().Length==604;
         }
         private void CheckLibrary(MethodInfo callback,Type language)
         {
-            if(callback.Name!="SetupLanguagePostfix" || callback.Module.ModuleVersionId!=LibraryId ||
+            if(callback.Name!="SetupLanguagePostfix" || !KnownLibraryCode(callback) ||
                 callback.DeclaringType?.FullName!="TherzieLibrary.Localizer" || !Compatible(callback,false))return;
             var owner=callback.DeclaringType.GetNestedType("Owner",BindingFlags.NonPublic|BindingFlags.Public);
             if(owner==null || !callback.GetParameters().Select(x=>x.ParameterType).SequenceEqual(new[]{language,typeof(string)}))return;
@@ -122,14 +131,55 @@ namespace Oathforge
             if(LibrarySearch(target))Attach(target);
         }
         private readonly HashSet<MethodBase> candidates=new HashSet<MethodBase>();
+        private readonly Dictionary<MethodBase,Patch> edits=new Dictionary<MethodBase,Patch>();
+        private static Patch FindEdit(Patches info)
+        {
+            if(info==null)return null;
+            // Harmony's method-based removal can affect multiple registrations.
+            // Accept only one matching method, belonging to this instance.
+            Patch found=null;
+            foreach(var patch in info.Transpilers)
+            {
+                if(patch.PatchMethod!=rewrite)continue;
+                if(found!=null || patch.owner!=Id)return null;
+                found=patch;
+            }
+            if(found==null)return null;
+            foreach(var p in info.Prefixes)if(p.PatchMethod==rewrite)return null;
+            foreach(var p in info.Postfixes)if(p.PatchMethod==rewrite)return null;
+            foreach(var p in info.Finalizers)if(p.PatchMethod==rewrite)return null;
+            foreach(var p in info.ILManipulators)if(p.PatchMethod==rewrite)return null;
+            return found;
+        }
+        private void ApplyEdit(MethodInfo target)
+        {
+            if(!Compatible(target,false))return;
+            try { hook.Patch(target,transpiler:new HarmonyMethod(rewrite)); }
+            finally
+            {
+                var patch=FindEdit(Harmony.GetPatchInfo(target));
+                if(patch!=null)edits[target]=patch;
+            }
+        }
+        private bool OurEdit(MethodBase method)
+        {
+            var info=Harmony.GetPatchInfo(method);
+            return edits.TryGetValue(method,out var original) && CompatibleInfo(method,true,info) &&
+                ReferenceEquals(original,info.Transpilers[0]);
+        }
+        private void RemoveEdit(MethodBase method)
+        {
+            if(!edits.TryGetValue(method,out var original))return;
+            edits.Remove(method);
+            if(ReferenceEquals(original,FindEdit(Harmony.GetPatchInfo(method))))hook.Unpatch(method,rewrite);
+        }
         private void Attach(MethodInfo target)
         {
             if(disabled || rewrite==null || target==null || target.IsGenericMethod || target.ContainsGenericParameters ||
                target.DeclaringType==null || target.DeclaringType.IsGenericType || candidates.Count>=96 ||
                candidates.Contains(target) || !Compatible(target,false))return;
             candidates.Add(target);
-            TryAttach(target,()=>hook.Patch(target,transpiler:new HarmonyMethod(rewrite)),
-                ()=>Compatible(target,true),()=>hook.Unpatch(target,rewrite));
+            TryAttach(target,()=>ApplyEdit(target),()=>OurEdit(target),()=>RemoveEdit(target));
         }
         // Harmony can register our transpiler even when it returns the original
         // body. A rejected helper must not retain an owner until menu cleanup.
@@ -216,27 +266,32 @@ namespace Oathforge
                     {
                         var target=patch.PatchMethod;
                         if(shared && method==setup && target!=null && target.IsStatic && target.ReturnType==typeof(void) &&
-                            !ResourcePolicy.Restricted(target.Module) && target.Module.ModuleVersionId==LibraryId)
+                            !ResourcePolicy.Restricted(target.Module) && IsLibrary(target.Module))
                         {
                             CheckLibrary(target,csv.DeclaringType);
                             continue;
                         }
                         if(target==null || ResourcePolicy.Restricted(target.Module) || !target.IsStatic || target.ReturnType!=typeof(void) ||
                             target.Name!="LoadLocalization" || target.DeclaringType?.FullName!="LocalizationManager.Localizer" ||
-                            installed.Contains(target) || target.ContainsGenericParameters ||
-                            !Compatible(target,false))continue;
+                            installed.Contains(target) || target.ContainsGenericParameters)continue;
                         var args=target.GetParameters();
                         if(args.Length!=2 || args[0].ParameterType!=csv.DeclaringType || args[1].ParameterType!=typeof(string))continue;
                         if(Known.Contains(target.Module.ModuleVersionId)){Attach(target);continue;}
                         if(shared && TeleportIds.Contains(target.Module.ModuleVersionId) && SharedShape(target)){Attach(target);continue;}
-                        if(!shared || patch.owner!="org.bepinex.helpers.LocalizationManager" ||
-                            patch.priority!=400 || !SharedShape(target))continue;
+                        if(!shared)continue;
+                        if(!SharedShape(target))
+                        {
+                            Consider(method,patch,target);
+                            continue;
+                        }
+                        if(patch.owner!=TranslationCallsite.Owner || patch.priority!=400 || !Compatible(target,false))continue;
                         if(target.GetMethodBody().GetILAsByteArray().Length!=271){Attach(target);continue;}
                         // CSV-based helpers separate directory enumeration from parsing.
                         var local=target.DeclaringType;
                         var search=AccessTools.DeclaredMethod(local,"FindExternalTranslations",Type.EmptyTypes);
                         if(search!=null && search.IsStatic && search.ReturnType==typeof(Dictionary<string,string>) &&
                             search.GetMethodBody()?.GetILAsByteArray().Length==303)Attach(search);
+                        else Consider(method,patch,target);
                     }
                 }
             }
@@ -272,7 +327,7 @@ namespace Oathforge
             }
             else
             {
-                if(!TranslationCallsite.Exact(body,at,method))return body;
+                if(!TranslationCallsite.Match(body,method))return body;
             }
             if(!Equals(body[at-2].operand,typeof(string).GetMethod("Concat",new[]{typeof(string),typeof(string)})))return body;
             body[at].operand=AccessTools.DeclaredMethod(typeof(TranslationFiles),nameof(Search));
@@ -286,16 +341,19 @@ namespace Oathforge
             if(c!=null && !c.disabled && c.session!=null && c.session.InWindow)
             {
                 bool ok=false;
+                Adaptation entry=null;
                 try
                 {
                     var method=MethodBase.GetMethodFromHandle(caller);
-                    ok=c.installed.Contains(method) && Compatible(method,true) &&
+                    c.adapted.TryGetValue(method,out entry);
+                    ok=c.installed.Contains(method) && c.OurEdit(method) &&
                         (c.fileHooksUnchanged!=null || Free(GetFiles));
-                    if(ok && method.Module.ModuleVersionId==LibraryId)++c.libraryQueries;
+                    if(entry!=null)ok=c.Verify(entry,ok);
+                    if(ok && IsLibrary(method.Module))++c.libraryQueries;
                     if(ok && TeleportIds.Contains(method.Module.ModuleVersionId))++c.teleportQueries;
                 }
-                catch(Exception) { }
-                if(ok)return c.Read(path,pattern,option);
+                catch(Exception) { ok=false; }
+                if(ok)return c.ReadScoped(path,pattern,option,entry);
             }
             return Directory.GetFiles(path,pattern,option);
         }
@@ -312,6 +370,8 @@ namespace Oathforge
         private void Clear()
         {
             results.Clear();
+            adaptiveResults.Clear();
+            foreach(var entry in adapted.Values)entry.Masks.Clear();
             Catalog?.Clear();
             if(Valid(tree))FindCloseChangeNotification(tree);
             if(Valid(parent))FindCloseChangeNotification(parent);
@@ -349,8 +409,14 @@ namespace Oathforge
             return Unchanged();
         }
         internal string[] Read(string path,string pattern,SearchOption option)
+            => ReadScoped(path,pattern,option,null);
+        private string[] ReadScoped(string path,string pattern,SearchOption option,Adaptation entry)
         {
             CheckFileHooks();
+            // New identities must each complete their own real first lookup,
+            // even with identical plugin display names and search masks.
+            string slot=entry==null ? pattern : entry.Key+"\0"+pattern;
+            var store=entry==null ? results : adaptiveResults;
             bool watch=false;
             if(!disabled && option==SearchOption.AllDirectories && path==root && !string.IsNullOrEmpty(pattern) &&
                pattern.Length<128 && pattern.EndsWith(".*",StringComparison.Ordinal) && pattern.IndexOfAny(new[]{'\\','/',':','?'})<0 &&
@@ -361,17 +427,24 @@ namespace Oathforge
                     if(Valid(tree) && !Unchanged()){++Resets;Clear();}
                     if(!Valid(tree) && (Resets>5 || !Arm())){disabled=true;Clear();}
                     watch=!disabled && Unchanged();
-                    if(watch && results.TryGetValue(pattern,out var files))
+                    // Count repeat opportunities independently of our cache.
+                    // A full or ineligible cache must not mask a lost hit.
+                    if(entry!=null && watch)
+                    {
+                        if(entry.Masks.Contains(pattern))++entry.Eligible;
+                        else if(entry.Masks.Count<48)entry.Masks.Add(pattern);
+                    }
+                    if(watch && store.TryGetValue(slot,out var files))
                     {
                         var copy=(string[])files.Clone();
-                        if(Unchanged()){++Hits;return copy;}
+                        if(Unchanged()){++Hits;if(entry!=null)++entry.Hits;return copy;}
                         watch=false;
                     }
                 }
                 catch(Exception){disabled=true;Clear();}
             }
             string[] expected=null;
-            if(watch && Catalog!=null && results.Count<48)
+            if(watch && entry==null && Catalog!=null && results.Count<48)
             {
                 long begin=Stopwatch.GetTimestamp();
                 try
@@ -411,6 +484,14 @@ namespace Oathforge
             string[] matches;
             try {matches=Directory.GetFiles(path,pattern,option);}
             catch{
+                if(entry!=null)
+                {
+                    // The adaptive path never consults the shared catalog.
+                    // Preserve its original exception and isolate the failure.
+                    entry.Retired=true;
+                    entry.FailedRead=true;
+                    throw;
+                }
                 // The first snapshot may not have passed its original comparison.
                 // Preserve the original exception and retire earlier results too.
                 disabled=true;
@@ -449,9 +530,9 @@ namespace Oathforge
                 Catalog=null;
                 return matches;
             }
-            if(watch && results.Count<48 && matches.Length<=256)
+            if(watch && store.Count<48 && matches.Length<=256)
             {
-                try { if(Unchanged())results[pattern]=(string[])matches.Clone(); }
+                try { if(Unchanged())store[slot]=(string[])matches.Clone(); }
                 catch(Exception){disabled=true;Clear();}
             }
             return matches;
@@ -463,9 +544,11 @@ namespace Oathforge
             session=null;
             fileHooksUnchanged=null;
             Clear();
+            ReportAdaptations();
             if(hook==null)return;
-            try { hook.UnpatchSelf(); }
-            catch(Exception e){log?.LogWarning("Localization search cleanup failed. "+e.GetBaseException().Message);}
+            foreach(var target in installed)
+                try { RemoveEdit(target); }
+                catch(Exception e){log?.LogWarning("Localization search cleanup failed. "+e.GetType().Name);}
             hook=null;
             log?.LogInfo("Localization filenames helpers="+installed.Count+" searches="+(Scans+Walks)+
                 " reused="+Hits+" resets="+Resets+" scanningMs="+(ticks*1000/Stopwatch.Frequency)+

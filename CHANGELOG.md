@@ -1,11 +1,20 @@
 # Oathforge Startup
 
+## 2.5.0
+
+Added earlier loading paths for compatible Dragonlands, Valheim Armory and ValheimRAFT installations.
+
+Grouped ItemStacks settings saves with both reviewed timing tools present. Added local compatibility checks and restart notices for supported changes. No extra copy of third party assets is stored.
+
 ## 2.0.0
 
-- Grouped supported ItemStacks settings writes during world entry and refined ValheimRAFT and menu configuration handling.
-- Overlapped more compatible asset requests and reduced repeated translation lookups and patch preparation.
-- Added checks for plugin updates, dependency changes, registration order and competing patches. Affected shortcuts can fall back to original calls.
-- Kept the local change record small. No third-party asset archive is created. Both the package and DLL report 2.0.0.
+Grouped supported ItemStacks settings writes during world entry and refined ValheimRAFT and menu configuration handling.
+
+Overlapped more compatible asset requests and reduced repeated translation lookups and patch preparation.
+
+Added checks for plugin updates, dependency changes, registration order and competing patches. Affected shortcuts can fall back to original calls.
+
+Kept the local change record small. No third-party asset archive is created. Both the package and DLL report 2.0.0.
 
 [Timing breakdown and limitations](https://github.com/valoathbrothers/Oathforge-Startup/blob/main/BENCHMARKS.md)
 
@@ -15,7 +24,10 @@ This Thunderstore package contains Oathforge Startup Public 1.0.0. The package r
 
 ### Features
 
-- Started loading selected mod assets earlier during launch.
-- Reduced repeated settings writes, translation parsing and plugin lookups.
-- Added compatibility checks so supported optimizations can still run when other mods change or disappear.
-- Added a small local record of plugin changes. No asset cache is required.
+Started loading selected mod assets earlier during launch.
+
+Reduced repeated settings writes, translation parsing and plugin lookups.
+
+Added compatibility checks so supported optimizations can still run when other mods change or disappear.
+
+Added a small local record of plugin changes. No asset cache is required.

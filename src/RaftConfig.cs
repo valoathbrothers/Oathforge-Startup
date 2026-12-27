@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Reflection;
 using System.Threading;
+using BepInEx.Bootstrap;
 using BepInEx.Configuration;
 using BepInEx.Logging;
 using MonoMod.RuntimeDetour;
@@ -16,28 +17,31 @@ namespace Oathforge
         private MethodInfo descriptions, settings;
         private delegate void Bind<T>(Action<T, ConfigFile> original, T sync, ConfigFile file);
         private delegate Type Lookup(Func<Type> original);
-        private static readonly Guid VehiclesId = new Guid("a97e7d60-1119-4204-b2c4-4f74185d14a8");
-        private static void Verify(Assembly vehicles)
-        {
-            if(vehicles.ManifestModule.ModuleVersionId!=VehiclesId) throw new NotSupportedException("Unknown ValheimVehicles build.");
-        }
+        private RaftFamily family;
+        private Module sharedModule, vehiclesModule;
         internal void Install(Assembly vehicles)
         {
-            Verify(vehicles); var shared = Assembly.Load("Zolantris.Shared");
-            if (shared.ManifestModule.ModuleVersionId != new Guid("9c616410-1a39-4865-a683-7a2e3743a904"))
-                throw new NotSupportedException("Unknown Zolantris.Shared build.");
+            vehiclesModule=vehicles.ManifestModule;
+            family=RaftFamily.For(vehiclesModule.ModuleVersionId);
+            if(family==null || !family.Setup(vehiclesModule,StartupHelpers.Unmodified))
+                throw new NotSupportedException("Unverified vehicle settings setup.");
+            var shared = Assembly.Load("Zolantris.Shared");
+            sharedModule=shared.ManifestModule;
+            if(sharedModule.ModuleVersionId!=family.Shared)throw new NotSupportedException("Unverified settings helper.");
             descriptions = FindHelper(shared, "ConfigHelpers");
             settings = FindHelper(shared, "BepInExConfigUtils");
             var setup = vehicles.GetType("ValheimVehicles.ValheimVehiclesPlugin", true)
                 .GetMethod("CreateConfigFromValheimRAFTPluginConfig", BindingFlags.Public | BindingFlags.Static);
             if(setup == null || setup.ReturnType != typeof(void)) throw new MissingMethodException();
             var args=setup.GetParameters();
-            if(args.Length!=2 || args[0].ParameterType.FullName!="ServerSync.ConfigSync" || args[1].ParameterType!=typeof(ConfigFile))
+            if(setup.MetadataToken!=0x0600004e || args.Length!=2 || args[0].ParameterType.FullName!="ServerSync.ConfigSync" ||
+                args[0].ParameterType.Module.ModuleVersionId!=new Guid("57cee5fd-b352-4ae0-a1a9-946f501d4747") ||
+                args[1].ParameterType!=typeof(ConfigFile))
                 throw new MissingMethodException("Config signature changed.");
             // Close the delegate over the optional plugin's actual ConfigSync type.
             typeof(RaftConfig).GetMethod(nameof(Attach),BindingFlags.NonPublic | BindingFlags.Instance)
                 .MakeGenericMethod(args[0].ParameterType).Invoke(this,new object[]{setup});
-            Logger.LogInfo("Ready for ValheimRAFT 5.1.4 configuration.");
+            Logger.LogInfo("Ready for ValheimRAFT "+family.Release+" configuration checks.");
         }
         private void Attach<T>(MethodInfo setup)
         {
@@ -52,20 +56,54 @@ namespace Oathforge
             return method;
         }
 
+        private bool HostReady(bool requireCleanHost=false)
+        {
+            // During Awake the loader has registered the plugin but might
+            // not have assigned its Instance yet. Never load the host early.
+            if(!Chainloader.PluginInfos.TryGetValue(RaftFamily.Key,out var plugin) ||
+                Chainloader.PluginInfos.ContainsKey("local.raftstartup"))return false;
+            Assembly host=null;
+            foreach(var a in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if(a.IsDynamic || a.GetName().Name!="ValheimRAFT")continue;
+                if(host!=null)return false;
+                host=a;
+            }
+            return host!=null && family.Host(host.ManifestModule,plugin.Metadata.Version.ToString()) &&
+                (!requireCleanHost || StartupHelpers.Unmodified(host.ManifestModule.ResolveMethod(0x0600003d))) &&
+                family.Setup(vehiclesModule,StartupHelpers.Unmodified);
+        }
+
         private void DuringSetup<T>(Action<T, ConfigFile> original, T sync, ConfigFile file)
         {
             var timer = Stopwatch.StartNew();
             var a = new Memo();
             var b = new Memo();
             Hook first = null, second = null;
+            bool reuse=false, batch=false;
             try
             {
                 try
                 {
-                    AppDomain.CurrentDomain.AssemblyLoad += a.Invalidate;
-                    AppDomain.CurrentDomain.AssemblyLoad += b.Invalidate;
-                    first = new Hook(descriptions, new Lookup(a.Resolve));
-                    second = new Hook(settings, new Lookup(b.Resolve));
+                    if(HostReady())
+                    {
+                        try
+                        {
+                            batch=family.Writes(sharedModule,StartupHelpers.Unmodified) &&
+                                family.Groups(vehiclesModule,StartupHelpers.Unmodified);
+                        }
+                        catch(Exception ex) { Logger.LogInfo("Keeping RAFT settings writes. "+ex.GetType().Name); }
+                        if(family.Lookups(sharedModule,StartupHelpers.Unmodified))
+                        {
+                            a.Unchanged=()=>StartupHelpers.Unmodified(descriptions);
+                            b.Unchanged=()=>StartupHelpers.Unmodified(settings);
+                            AppDomain.CurrentDomain.AssemblyLoad += a.Invalidate;
+                            AppDomain.CurrentDomain.AssemblyLoad += b.Invalidate;
+                            first = new Hook(descriptions, new Lookup(a.Resolve));
+                            second = new Hook(settings, new Lookup(b.Resolve));
+                            reuse=true;
+                        }
+                    }
                 }
                 catch (Exception e)
                 {
@@ -73,9 +111,17 @@ namespace Oathforge
                     Logger.LogWarning("Bypassing cache. " + e);
                 }
                 // Never retry a partially completed bind or suppress a RAFT error.
-                var window = ConfigBatch.BeginRaft(file);
-                try { original(sync, file); }
-                finally { window?.EndRaft(); }
+                ConfigBatch window=null;
+                if(batch)
+                {
+                    try { window=ConfigBatch.BeginRaft(file,family,()=>HostReady(true) &&
+                        family.Writes(sharedModule,StartupHelpers.Unmodified) &&
+                        family.Groups(vehiclesModule,StartupHelpers.Unmodified)); }
+                    catch(Exception){Logger.LogInfo("Could not verify grouping. Keeping normal RAFT settings writes.");}
+                }
+                bool returned=false;
+                try { original(sync, file); returned=true; }
+                finally { window?.EndRaft(returned); }
             }
             finally
             {
@@ -85,7 +131,8 @@ namespace Oathforge
                 Release(second);
                 Release(first);
                 Logger.LogInfo("RAFT config took " + timer.ElapsedMilliseconds + " ms. Reused "
-                    + (a.Hits + b.Hits) + " lookups, ran " + (a.Misses + b.Misses) + " original lookups.");
+                    + (a.Hits + b.Hits) + " lookups, ran " + (a.Misses + b.Misses) + " original lookups."
+                    + " lookupGuard=" + reuse + " writeGuard=" + batch+" lateFallbacks="+(a.Fallbacks+b.Fallbacks));
             }
         }
 
@@ -97,16 +144,30 @@ namespace Oathforge
             private int generation, last;
             private Type value;
             internal bool Active = true;
-            internal int Hits, Misses;
+            internal Func<bool> Unchanged;
+            internal int Hits, Misses,Fallbacks;
             internal void Invalidate(object sender, AssemblyLoadEventArgs args) { Interlocked.Increment(ref generation); }
             internal Type Resolve(Func<Type> original)
             {
-                if (Thread.CurrentThread != owner || !Active) return original();
+                if (Thread.CurrentThread != owner) return original();
+                if(!Active){++Fallbacks;return original();}
                 int current = Volatile.Read(ref generation);
                 if (value != null && last == current)
                 {
-                    Hits++;
-                    return value;
+                    bool free=false;
+                    try{free=Unchanged!=null && Unchanged();}
+                    catch(Exception){ }
+                    if(!free)
+                    {
+                        Active=false;
+                        ++Fallbacks;
+                        return original();
+                    }
+                    if(current==Volatile.Read(ref generation))
+                    {
+                        Hits++;
+                        return value;
+                    }
                 }
                 Misses++;
                 value = original();

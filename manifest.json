@@ -1,8 +1,8 @@
 {
   "name": "Oathforge_Startup",
-  "version_number": "2.0.0",
+  "version_number": "2.5.0",
   "website_url": "https://github.com/valoathbrothers/Oathforge-Startup",
-  "description": "Helps modded Valheim reach the menu and load worlds sooner by overlapping supported asset reads and grouping settings writes. No extra asset archive. Windows client.",
+  "description": "Spend less time watching mods load and more time sailing. Oathforge starts supported reads earlier and groups repeated settings saves without building a second asset library.",
   "dependencies": [
     "denikson-BepInExPack_Valheim-5.4.2360"
   ]

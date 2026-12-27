@@ -1,6 +1,6 @@
-# Reproduce Oathforge Startup 2.0.0
+# Reproduce Oathforge Startup 2.5.0
 
-Use your own Valheim and BepInEx installation. No game files, other mods or reference libraries are included. The script builds offline and does not launch Valheim or install the DLL.
+The build uses local references. It does not download dependencies or start Valheim. Use your own installation of the game and BepInEx. Build from the repository root in PowerShell 7 with Visual Studio 2022 Build Tools installed.
 
 ## Reference versions
 
@@ -13,32 +13,22 @@ Use your own Valheim and BepInEx installation. No game files, other mods or refe
 
 ## Compile and test
 
-From the repository root in PowerShell 7, replace the two example paths with the game directory and the directory containing `BepInEx.dll`.
+Replace both example paths with your local directories. The release uses 63 files under [src](src) followed by the three files under [adaptive](adaptive). Each group uses filename order.
 
-```powershell
+~~~powershell
 $game = 'D:\Games\Valheim'
 $core = 'D:\ValheimProfile\BepInEx\core'
 .\build.ps1 -Game $game -Core $core -CheckRelease -Test
-```
+~~~
 
-The script compiles all 59 C# files in [src](src) in filename order. `-Csc` selects another path to the .NET Framework Roslyn compiler. `-CheckRelease` verifies the output against the tested SHA-256. Different compilers or reference versions may produce different bytes.
+The compiler, references and file bytes affect the deterministic build. Pass `-Csc` to select your compiler. If you need to build against different local references, omit `-CheckRelease` and review the differences.
 
-| File | Expected SHA-256 |
-| --- | --- |
-| `build/OathforgeStartupPublic.dll` | `840FCCCF3C0DD1DEFD1890C35BF3FF6F1D8E1A453E5572360BD8DD733E4691ED` |
+**Output** · `build/OathforgeStartupPublic.dll`
 
-The standard suite runs 12 separate offline test programs. These cover startup notifications, read scheduling, localization, streams, metadata, supported plugin families, attribution, ownership changes and other compatibility cases.
+**SHA256** · `CD397AFE401348C849E870893F24F8E1A5CECDD275EE1B4AC6C403F7B1240B78`
 
-## Optional profiler fixture
+For the optional compatibility checks, use `-RaftFixtures` with the ValheimRAFT package directory, `-ProfilerFixture` with LoadTimeProfiler 1.3.7 and `-MonitorFixture` with ValPerfMonitor 1.6.1. These fixtures are local references. The standalone Mono checks in [tests](tests) expect the corresponding installed game and package versions. Set `BEPINEX_CORE` to your local core directory before using them.
 
-For the extra item registration tests, supply a trusted local copy of the reviewed LoadTimeProfiler DLL. Its required SHA-256 is pinned in [build.ps1](build.ps1). The fixture is a test input only.
+## Packaging
 
-```powershell
-$plugins = Join-Path (Split-Path -Parent $core) 'plugins'
-$profiler = Join-Path $plugins 'sighsorry-LoadTimeProfiler\LoadTimeProfiler.dll'
-.\build.ps1 -Game $game -Core $core -CheckRelease -Test -ProfilerFixture $profiler
-```
-
-## Distribution
-
-Only `OathforgeStartupPublic.dll` belongs in `BepInEx/plugins`. Leave test programs and references out of the package. [verified.json](verified.json) identifies the tested DLL inside the ZIP. [THUNDERSTORE.md](THUNDERSTORE.md) supplies the package README. See the [review guide](REVIEW.md) and [test results](BENCHMARKS.md).
+[verified.json](verified.json) pins the single DLL to its ZIP location. Use [THUNDERSTORE.md](THUNDERSTORE.md) for the package README. Include [manifest.json](manifest.json), [icon.png](icon.png) and [CHANGELOG.md](CHANGELOG.md) at the ZIP root. Leave out tests, configs, debug files, caches and references.

@@ -34,7 +34,17 @@ namespace Oathforge
             new Step("ishid4.mods.betterarchery","Better Archery","2.0.5","9597fda4-c7b4-4262-9d1b-abce6260b6af")
         };
         internal static string First=>steps[0].Announcement;
+        // Inventory Patch Detector kept its ID and version in ValheimVehicles 6.0.4.
+        // Pin the module seen on disk, then require that exact module at arrival.
+        private static readonly Guid Vehicles604=new Guid("ee6dc9d2-94f1-44de-aa25-158972b51f2f");
+        private static bool ReviewedModule(int index,Guid actual,string name,long size)
+        {
+            return index>=0 && index<steps.Length && (actual==steps[index].Module ||
+                (actual==Vehicles604 && steps[index].Id=="dev.zolantris.inventorypatchdetector" &&
+                 name=="ValheimVehicles" && size==69856256));
+        }
         private readonly string[] paths;
+        private readonly Guid[] modules;
         internal readonly string[] Order;
         private int index;
         internal const string Library="[Jotunn 2.30.3] ("+SuiteEntry.Jotunn+")";
@@ -52,7 +62,7 @@ namespace Oathforge
                 plan.Info[SuiteEntry.Jotunn].Metadata.Name=="Jotunn" &&
                 Fits(plan,live.Concat(new[]{SuiteEntry.Jotunn}));
         }
-        private LanguageLead(string[] order,string[] files){Order=order;paths=files;}
+        private LanguageLead(string[] order,string[] files,Guid[] ids){Order=order;paths=files;modules=ids;}
         internal static bool Fits(ReadSchedule plan,IEnumerable<string> live)
         {
             if(plan==null || live==null)return false;
@@ -76,6 +86,7 @@ namespace Oathforge
                 live=live.Concat(new[]{SuiteEntry.Jotunn}).ToArray();
             }else if(!Fits(plan,live))return null;
             var paths=new string[steps.Length];
+            var ids=new Guid[steps.Length];
             for(int i=0;i<steps.Length;i++)
             {
                 var item=steps[i];
@@ -83,10 +94,14 @@ namespace Oathforge
                 if(!CompatibilityInput.Allowed(path,root))return null;
                 using(var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
                 using(var m=Mono.Cecil.ModuleDefinition.ReadModule(f))
-                    if(m.Mvid!=item.Module || ResourcePolicy.Restricted(m.Assembly.Name.Name,m.Mvid))return null;
+                {
+                    if(!ReviewedModule(i,m.Mvid,m.Assembly.Name.Name,f.Length) ||
+                       ResourcePolicy.Restricted(m.Assembly.Name.Name,m.Mvid))return null;
+                    ids[i]=m.Mvid;
+                }
                 paths[i]=path;
             }
-            return new LanguageLead(live.Concat(steps.Select(x=>x.Id)).ToArray(),paths){prior=predecessor,index=library?-1:0};
+            return new LanguageLead(live.Concat(steps.Select(x=>x.Id)).ToArray(),paths,ids){prior=predecessor,index=library?-1:0};
         }
         internal bool Next(string announcement)
         {
@@ -101,7 +116,7 @@ namespace Oathforge
             if(!Chainloader.PluginInfos.TryGetValue(steps[index].Id,out var plugin) || plugin.Instance==null ||
                 !string.Equals(plugin.Location,paths[index],StringComparison.OrdinalIgnoreCase))return false;
             var m=plugin.Instance.GetType().Module;
-            if(m.ModuleVersionId!=steps[index].Module || ResourcePolicy.Restricted(m) || m.Assembly.IsDynamic ||
+            if(m.ModuleVersionId!=modules[index] || ResourcePolicy.Restricted(m) || m.Assembly.IsDynamic ||
                m.Assembly.ManifestModule!=m || !string.Equals(m.Assembly.Location,paths[index],StringComparison.OrdinalIgnoreCase) ||
                plugin.Metadata.GUID!=steps[index].Id || plugin.Metadata.Name!=steps[index].Name ||
                plugin.Metadata.Version.ToString()!=steps[index].Version)return false;

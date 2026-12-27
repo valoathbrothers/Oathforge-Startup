@@ -38,10 +38,15 @@ namespace Oathforge
             new Entry("Raelaziel.OdinHorse","OdinHorse","1.9.5","5fa6b146-7efe-4e9e-afe4-e17a0901ec25"),
             new Entry("valheimmods.ValPerfMonitor","ValPerfMonitor","1.6.1","4a7810a6-0501-4117-9d47-e8e7c780b81c"),
             new Entry("Therzie.Monstrum","Monstrum","1.7.0","04fb4363-eb91-4681-8989-4922509c3288"),
+            new Entry("Therzie.Monstrum","Monstrum","1.7.1",TherzieBindings.Monstrum),
+            new Entry("warpalicious.More_World_Locations_AIO","More_World_Locations_AIO","5.4.0","31727763-8d68-4f28-85b3-a46bc56e325f"),
             new Entry("warpalicious.More_World_Locations_AIO","More_World_Locations_AIO","5.3.1","3ca08b3e-c409-4620-8be4-1d66ee9fdfaf"),
             new Entry("zolantris.ZdoWatcher","ZdoWatcher","1.2.0","b4ea38eb-51dd-4f37-b1c7-19566404f416"),
             new Entry("zolantris.DynamicLocations","DynamicLocations","1.2.0","ab871817-dc28-4a9d-beb4-caa4a6f703b8"),
-            new Entry("zolantris.ValheimRAFT","ValheimRAFT","5.1.4","994c85b1-031c-4e68-b1f2-4b4a18faa9b5")
+            new Entry("zolantris.ValheimRAFT","ValheimRAFT","5.1.4","994c85b1-031c-4e68-b1f2-4b4a18faa9b5"),
+            new Entry("zolantris.ZdoWatcher","ZdoWatcher","1.2.0","f3c43e77-958a-4627-983e-a7da35a650ed"),
+            new Entry("zolantris.DynamicLocations","DynamicLocations","1.2.0","1fc135d9-bf69-4c96-93bf-8a0a2fa84e43"),
+            new Entry("zolantris.ValheimRAFT","ValheimRAFT","6.0.4","c3533e4c-90e3-4869-97f5-d9d3560c7f9c")
         };
         private readonly Entry[] items;
         private readonly string[] paths;
@@ -49,7 +54,7 @@ namespace Oathforge
         internal static bool Matches(string id,string title,string version,Guid module)
         {
             foreach(var item in supported)
-                if(item.Id==id)return item.Title==title && item.Version==version && item.Module==module;
+                if(item.Id==id && item.Version==version && item.Title==title && item.Module==module)return true;
             return false;
         }
         internal static ReadPredecessors Check(ReadSchedule plan,string root,string[] ids)
@@ -59,14 +64,26 @@ namespace Oathforge
             var proof=new ReadPredecessors(ids.Length);
             for(int i=0;i<ids.Length;i++){
                 var id=ids[i];
-                var expected=supported.SingleOrDefault(x=>x.Id==id);
-                if(expected==null || !plan.Info.TryGetValue(id,out var item) || item.Metadata.GUID!=id ||
-                   item.Metadata.Name!=expected.Title || item.Metadata.Version.ToString()!=expected.Version ||
+                if(!plan.Info.TryGetValue(id,out var item) || item?.Metadata?.GUID!=id)return null;
+                var version=item.Metadata.Version.ToString();
+                if(!supported.Any(x=>x.Id==id && x.Version==version && x.Title==item.Metadata.Name) ||
                    !plan.Files.TryGetValue(id,out var path) || !CompatibilityInput.Allowed(path,root))return null;
                 using(var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
                 using(var mod=Mono.Cecil.ModuleDefinition.ReadModule(input))
-                    if(ResourcePolicy.Restricted(mod.Assembly.Name.Name,mod.Mvid) || mod.Mvid!=expected.Module)return null;
-                proof.items[i]=expected;
+                {
+                    if(ResourcePolicy.Restricted(mod.Assembly.Name.Name,mod.Mvid))return null;
+                    var expected=supported.SingleOrDefault(x=>x.Id==id && x.Version==version &&
+                        x.Title==item.Metadata.Name && x.Module==mod.Mvid);
+                    if(expected==null)return null;
+                    // The bundled utilities kept their versions. Never mix the old and new families.
+                    if(id=="zolantris.ZdoWatcher" || id=="zolantris.DynamicLocations"){
+                        if(!plan.Info.TryGetValue("zolantris.ValheimRAFT",out var boat))return null;
+                        bool newer=expected.Module==new Guid("f3c43e77-958a-4627-983e-a7da35a650ed") ||
+                                   expected.Module==new Guid("1fc135d9-bf69-4c96-93bf-8a0a2fa84e43");
+                        if(boat.Metadata.Version.ToString()!=(newer?"6.0.4":"5.1.4"))return null;
+                    }
+                    proof.items[i]=expected;
+                }
                 proof.paths[i]=path;
             }
             return proof;
@@ -99,7 +116,7 @@ namespace Oathforge
                 if(!Chainloader.PluginInfos.TryGetValue(id,out var p) || p.Instance==null || p.Metadata.GUID!=id ||
                    !string.Equals(paths[i],p.Location,StringComparison.OrdinalIgnoreCase))return false;
                 var mod=p.Instance.GetType().Module;
-                if(!AtPath(i,mod) ||
+                if(!AtPath(i,mod) || mod.ModuleVersionId!=items[i].Module ||
                    !Matches(id,p.Metadata.Name,p.Metadata.Version.ToString(),mod.ModuleVersionId))return false;
             }
             return true;

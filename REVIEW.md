@@ -1,6 +1,18 @@
-# Oathforge Startup 2.0 code review
+# Oathforge Startup 2.5 code review
 
-The [package](manifest.json) installs one `OathforgeStartupPublic.dll` with two BepInEx registrations. Both report 2.0.0. [Build instructions](BUILD.md) include the expected DLL hash and offline checks.
+The [package](manifest.json) installs one `OathforgeStartupPublic.dll` with two BepInEx registrations. Both report 2.5.0. [Build instructions](BUILD.md) include the expected DLL hash and offline checks.
+
+## Updates in 2.5
+
+[LanguageLead](src/LanguageLead.cs), [SuiteEntry](src/SuiteEntry.cs) and [ReadGroup](src/ReadGroup.cs) check the load order and reviewed resources before earlier requests. [StartupHelpers](src/StartupHelpers.cs) recognizes the exact ItemStacks listener and the complete pairs of timing callbacks for ValPerfMonitor 1.6.1 and LoadTimeProfiler 1.3.7. An unexpected owner or extra rewrite declines that shortcut.
+
+[Recovery](adaptive/Recovery.cs), [RecoveryBook](adaptive/RecoveryBook.cs) and [Notice](adaptive/Notice.cs) implement local checks, state tracking and restart guidance. They do not install new code.
+
+## Updates and local data
+
+The adaptive checks store a small compatibility record in `BepInEx/cache/Oathforge-Startup.state`. Set `Enabled = false` in the `[Adaptive]` section of `001.oathforge.config.cfg` to bypass adaptive recovery. The game and other plugins remain responsible for their own files. Oathforge applies changes in memory and does not replace other plugin DLLs.
+
+A compatible update may use the normal path until the next launch. Unrecognized code may require a future release. See the [implementation notes](REVIEW.md) for checks and fallbacks.
 
 ## Changes worth reviewing
 

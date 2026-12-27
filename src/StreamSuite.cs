@@ -149,7 +149,7 @@ namespace Oathforge
                 (prefix!=null && !Ordered(prefix,Chainloader.PluginInfos.Keys,slot+1,count)) ||
                 module.Assembly.ManifestModule!=module || ResourcePolicy.Restricted(module) ||
                 !Clear() || StreamLayout.Inspect(stream)!=StreamLayout.Kind.Lzma)return false;
-            bool armory=e==SuiteEntry.ValheimArmory;
+            bool armory=e.IsArmory;
             var caller=armory?module.GetType("ValheimArmory.ValheimArmory",true).GetMethod("LoadAssets",
                 BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic):
                 module.GetType(SuiteEntry.Initializer,true).GetMethod(SuiteEntry.FirstCall,
@@ -182,11 +182,12 @@ namespace Oathforge
             IEnumerable<string> live=nextOrder;
             if(live==null)live=Chainloader.PluginInfos.Keys.ToArray();
             var paths=SuiteEntry.PathsFor(cache,live,
-                Paths.PluginPath+Path.DirectorySeparatorChar,Paths.ProcessName,advance,out dragon);
+                Paths.PluginPath+Path.DirectorySeparatorChar,Paths.ProcessName,advance,out dragon,out var selectedArmory);
             if(advance && paths==null)return; // ordinary four-plugin check at AirAnimals
             if(paths==null || (!advance && !string.Equals(paths[0],Chainloader.PluginInfos[entries[0].Id].Location,
                    StringComparison.OrdinalIgnoreCase))){Stop("plan");return;}
             earlier=advance;
+            if(selectedArmory!=null)entries[MembersMinimum]=selectedArmory;
             expectingLanguageOwner=advanced=nextOrder!=null;
             tried=true;
             var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
