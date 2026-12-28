@@ -1,38 +1,27 @@
-# Oathforge Startup 2.5 test results
+# Oathforge Startup 2.7 test results
 
-## Field comparison
+## Launch and world entry
 
-One earlier development run and two final runs used the same gameplay plugins, save snapshot and settings. Both Oathforge mods ran together. The earlier builds were development candidates for these same versions. The differences measure the pair on this setup, not an isolated upgrade from the last published version.
-
-| Measurement | Earlier pair | Run 1 | Run 2 | Final mean |
-| --- | ---: | ---: | ---: | ---: |
-| Launch to confirmed menu | 104.37 s | 96.35 s | 96.39 s | 96.37 s |
-| Menu to player control | 31.67 s | 32.33 s | 31.85 s | 32.09 s |
-| Walking FPS | 127.03 | 128.04 | 128.54 | 128.29 |
-| Walking 1% low | 28.18 | 28.98 | 29.26 | 29.12 |
-| Fighting 18 enemies | 93.12 | 95.74 | 99.39 | 97.56 |
-| Fighting Eikthyr | 112.32 | 112.60 | 112.27 | 112.43 |
-| Walking and fighting FPS | 117.58 | 118.71 | 119.57 | 119.14 |
-
-## World loading with two profilers
-
-These are separate trials with ValPerfMonitor 1.6.1 and LoadTimeProfiler 1.3.7 both installed. The only release change in each comparison was the additional Startup compatibility check.
-
-| Recording | Prior world entry | Updated world entry | Time saved |
+| Builds | Launch to menu | Menu to spawn | Total to spawn |
 | --- | ---: | ---: | ---: |
-| Idle | 72.28 s | 32.62 s | 39.65 s |
-| Automatic | 73.86 s | 32.80 s | 41.06 s |
+| Startup 2.5 and Performance 3.5 | 114.55 s | 31.69 s | 146.24 s |
+| Startup 2.7 and Performance 3.7 candidates | 110.65 s | 31.03 s | 141.68 s |
+| Same candidates with LoadTimeProfiler 1.3.10 | 113.73 s | 66.27 s | 179.99 s |
 
-Differences use unrounded timings. The idle run's ItemStacks callback took 0.40 s instead of 39.29 s. The automatic run took 0.48 s instead of 40.22 s. In each case 1,643 automatic saves were grouped into one write with byte identical output. This saving happens after the menu. It only applies to the matching callback chain.
+The matched comparison saved **3.89 seconds to the menu** and **4.55 seconds through spawn** using the unrounded timings. These are individual observations. Ordinary run variation could explain some or all of the difference.
 
-## Method
+## Why the profiler matters
 
-These were isolated Windows solo sessions on Valheim 1.0.32 at 1920 × 1080 with the same camera, LOD, shadows, HDR, VSync, frame limit and queued frame setting. The field comparison kept LoadTimeProfiler installed and ValPerfMonitor absent. The 58 registrations include local test helpers. An external timer measured process start to a confirmed menu, including the test's intro handling. World entry starts at that menu. Walking includes every measured frame. The 1% low is 1,000 divided by the average duration in milliseconds of the slowest 1% of frames. Combined FPS divides frames by elapsed time across movement and both fights. Averages use unrounded values.
+Adding the LoadTimeProfiler patcher to the candidate pair increased world entry time by **35.24 seconds**. The patcher controlled configuration writes and Startup stepped aside. The ItemStacks callback took 38.50 seconds. Without the patcher, Startup combined 1,643 ItemStacks write requests into one flush.
 
-## Limits
+SouthsilArmor completed 123 early requests and registered 124 valid prefabs in both candidate runs. Dragonlands also used its early request. Disabling recording in a settings file can leave the patcher active. For an ordinary gameplay comparison, use a separate profile without the patcher.
 
-With the final pair, a separate walk reached 83.58 FPS during automatic ValPerfMonitor recording and 126.62 FPS with that recorder idle. A small sample cannot isolate all background load or guarantee the same result elsewhere. More queued work may add input latency. Input latency was not measured.
+## Test conditions and limits
 
-All expected plugins loaded and the game returned to the menu. The test pack still logged two material errors during RAFT water mask registration on both builds. Multiplayer performance has not been verified. The strict error check therefore did not pass. No new warnings appeared in the matched comparison. An unchanged settings check does not prove identical pixels or exercise every gameplay interaction.
+Each row represents one solo run at 1080p with 58 plugins, the same copied world and character, and fresh Oathforge history. We measured a 60 second walk across eight zone boundaries, a fight against 18 enemies and a fight with Eikthyr. ValPerfMonitor was absent. Only the last row included LoadTimeProfiler.
 
-[Earlier published results](https://github.com/valoathbrothers/Oathforge-Startup/blob/3c81d66fb8fab548ccd45373fb34aedf15ea9b86/BENCHMARKS.md)
+Both Oathforge mods changed together, so these measurements cannot isolate the effect of either one. The candidates ran under the previous version labels. The final numbered packages were rebuilt and checked offline. The earlier published results used a different set of mod versions and diagnostic settings.
+
+All 58 plugins loaded and each run returned to the menu. Two existing material errors remained when Jotunn inspected the ValheimRAFT `TransparentDepthMask` material for `_MainTex`. The test found no new warning categories, but the error check remains open. Multiplayer and complete visual equivalence have not been verified.
+
+[Previous 2.5 results](https://github.com/valoathbrothers/Oathforge-Startup/blob/75472b3ddacac34238e5ba9d2a80c9f3d43d3a4b/BENCHMARKS.md) · [Review the code](REVIEW.md) · [Build instructions](BUILD.md)

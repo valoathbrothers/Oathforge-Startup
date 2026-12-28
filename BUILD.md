@@ -1,4 +1,4 @@
-# Reproduce Oathforge Startup 2.5.0
+# Reproduce Oathforge Startup 2.7.0
 
 The build uses local references. It does not download dependencies or start Valheim. Use your own installation of the game and BepInEx. Build from the repository root in PowerShell 7 with Visual Studio 2022 Build Tools installed.
 
@@ -13,7 +13,7 @@ The build uses local references. It does not download dependencies or start Valh
 
 ## Compile and test
 
-Replace both example paths with your local directories. The release uses 63 files under [src](src) followed by the three files under [adaptive](adaptive). Each group uses filename order.
+Replace both example paths with your local directories. The release uses 64 files under [src](src) followed by the three files under [adaptive](adaptive). Each group uses filename order.
 
 ~~~powershell
 $game = 'D:\Games\Valheim'
@@ -25,9 +25,11 @@ The compiler, references and file bytes affect the deterministic build. Pass `-C
 
 **Output** · `build/OathforgeStartupPublic.dll`
 
-**SHA256** · `CD397AFE401348C849E870893F24F8E1A5CECDD275EE1B4AC6C403F7B1240B78`
+**SHA256** · `1D5C1323759F804FADD91FA37DDDDE153BAB9368BB2EF40A57A4697AFEE9968B`
 
 For the optional compatibility checks, use `-RaftFixtures` with the ValheimRAFT package directory, `-ProfilerFixture` with LoadTimeProfiler 1.3.7 and `-MonitorFixture` with ValPerfMonitor 1.6.1. These fixtures are local references. The standalone Mono checks in [tests](tests) expect the corresponding installed game and package versions. Set `BEPINEX_CORE` to your local core directory before using them.
+
+To exercise the metadata observer, supply all five local DLLs together. Use `-ProfilerFixture` for LoadTimeProfiler 1.3.7, `-NewProfilerFixture` for 1.3.10, `-SouthsilFixture` for SouthsilArmor 3.2.3, `-DragonFixture` for Dragonlands 1.1.2 and `-TeleportFixture` for QuickTeleport 2.1.0. The script verifies their identities before running the offline checks.
 
 ## Packaging
 

@@ -32,6 +32,8 @@ namespace Oathforge
         private int raftDeferred, raftDefaults;
         private BundleReads bundles;
         private bool sequenceTried;
+        private bool independentSequence;
+        private ItemTrigger itemTrigger;
         private UpdateIndex changes;
         private MethodBase[] saveChecks,commentChecks;
         private bool saveConflict, commentConflict, rewriter, defaultHook;
@@ -116,6 +118,7 @@ namespace Oathforge
                 if(!StartupHelpers.CanGroup() || !StartupHelpers.Unmodified(save) ||
                     !StartupHelpers.Unmodified(reload))
                 {
+                    independentSequence=batch;
                     DisableWrites();
                     reuse=false;
                     Logger.LogInfo("Keeping original config handling. Other startup checks remain independent.");
@@ -562,6 +565,9 @@ namespace Oathforge
                     scope=new BindingScope(Id,EndFuelSetup);
                 loading=message.Substring(8);
                 StreamSuite.Enter(loading);
+                if(independentSequence && saveConflict && !batch && bundles!=null &&
+                   (loading==SuiteEntry.Earlier || (!sequenceTried && loading==ItemPipeline.Window)))
+                    itemTrigger=ItemTrigger.Arm(hook,Logger,loading,StartIndependentSequence);
                 translations?.DuringChain();
                 initialHits=descriptions?.Hits ?? 0;
                 initialBinds=deferred;
@@ -604,8 +610,27 @@ namespace Oathforge
                 Logger.LogInfo("Binding totals requests="+deferred+" flushes="+writes+" explicit="+explicitWrites+" initialDefaults="+joined);
             }
         }
+        private void StartIndependentSequence(string window)
+        {
+            if(!ReferenceEquals(current,this) || !active || flushing || owner!=Thread.CurrentThread ||
+               loading!=window || bundles==null || !saveConflict || batch)return;
+            if(window==SuiteEntry.Earlier)
+            {
+                MemoryRequest.OnConfiguration(hook);
+                return;
+            }
+            if(window!=ItemPipeline.Window || sequenceTried)return;
+            sequenceTried=true;
+            ItemPipeline.TryBegin(hook,Logger);
+        }
+        private void CloseItemTrigger()
+        {
+            itemTrigger?.Release();
+            itemTrigger=null;
+        }
         private void ReportCoverage()
         {
+            CloseItemTrigger();
             if(loading==null)return;
             if(loading==ItemPipeline.Window)ItemPipeline.End(Logger);
             languageJson?.EndPlugin();
@@ -647,6 +672,7 @@ namespace Oathforge
         }
         private void FinishReads()
         {
+            CloseItemTrigger();
             StreamSuite.End();
             ItemPipeline.End(Logger);
             BundleReads.Active=null;
@@ -654,6 +680,7 @@ namespace Oathforge
         public void Dispose(){FinishReads();emission?.Stop();active=false;scope?.Release();scope=null;languageJson?.Release();ConstructorSaves.CanJoin=null;Flush();}
         private void Cleanup()
         {
+            CloseItemTrigger();
             StreamSuite.End();
             ItemPipeline.End(Logger);
             CompatibilityInput.Stop(Logger);

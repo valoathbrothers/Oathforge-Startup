@@ -33,6 +33,31 @@ namespace Oathforge
             new Step("goldenrevolver.quick_stack_store","Quick Stack - Store - Sort - Trash - Restock","1.4.16","62f4d0c5-db24-4123-8adb-8e8676735d38"),
             new Step("ishid4.mods.betterarchery","Better Archery","2.0.5","9597fda4-c7b4-4262-9d1b-abce6260b6af")
         };
+        // QuickTeleport is an intervening loader, not a source for our requests.
+        // Pin the exact reviewed second version without changing the original plan.
+        private static readonly Step Quick210=new Step("elg.QuickTeleport","QuickTeleport","2.1.0",
+            "b98ace08-cc1b-41db-b11f-f88ff615ff4b");
+        private static Step[] PlanSteps(ReadSchedule plan)
+        {
+            if(!plan.Info.TryGetValue(Quick210.Id,out var entry) ||
+                entry?.Metadata?.Version?.ToString()!=Quick210.Version)return steps;
+            return steps.Select(x=>x.Id==Quick210.Id?Quick210:x).ToArray();
+        }
+        private static bool QuickFile(Stream stream)
+        {
+            if(stream==null || !stream.CanSeek || !stream.CanRead || stream.CanWrite || stream.Length!=485376)return false;
+            var saved=stream.Position;
+            try
+            {
+                stream.Position=0;
+                using(var sha=System.Security.Cryptography.SHA256.Create())
+                    return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","")==
+                        "C14D283BAA30EA8A0FCA5D60E71631D846198959F6A19D9912CA7319A618D660";
+            }
+            finally{stream.Position=saved;}
+        }
+        private static bool QuickIdentity(Guid module,string name,Stream stream) =>
+            module==Quick210.Module && name=="QuickTeleport" && QuickFile(stream);
         internal static string First=>steps[0].Announcement;
         // Inventory Patch Detector kept its ID and version in ValheimVehicles 6.0.4.
         // Pin the module seen on disk, then require that exact module at arrival.
@@ -45,6 +70,7 @@ namespace Oathforge
         }
         private readonly string[] paths;
         private readonly Guid[] modules;
+        private readonly Step[] expected;
         internal readonly string[] Order;
         private int index;
         internal const string Library="[Jotunn 2.30.3] ("+SuiteEntry.Jotunn+")";
@@ -62,12 +88,13 @@ namespace Oathforge
                 plan.Info[SuiteEntry.Jotunn].Metadata.Name=="Jotunn" &&
                 Fits(plan,live.Concat(new[]{SuiteEntry.Jotunn}));
         }
-        private LanguageLead(string[] order,string[] files,Guid[] ids){Order=order;paths=files;modules=ids;}
+        private LanguageLead(string[] order,string[] files,Guid[] ids,Step[] selected)
+        {Order=order;paths=files;modules=ids;expected=selected;}
         internal static bool Fits(ReadSchedule plan,IEnumerable<string> live)
         {
             if(plan==null || live==null)return false;
             string[] ids=steps.Select(x=>x.Id).ToArray();
-            return plan.Before(live,ids,steps.Select(x=>x.Version).ToArray()) &&
+            return plan.Before(live,ids,PlanSteps(plan).Select(x=>x.Version).ToArray()) &&
                 plan.BeforeDragonlands(live.Concat(ids.Take(ids.Length-1))) &&
                 steps.All(x=>plan.Info[x.Id].Metadata.Name==x.Name);
         }
@@ -87,21 +114,24 @@ namespace Oathforge
             }else if(!Fits(plan,live))return null;
             var paths=new string[steps.Length];
             var ids=new Guid[steps.Length];
+            var selected=PlanSteps(plan);
             for(int i=0;i<steps.Length;i++)
             {
-                var item=steps[i];
+                var item=selected[i];
                 var path=plan.Files[item.Id];
                 if(!CompatibilityInput.Allowed(path,root))return null;
                 using(var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
                 using(var m=Mono.Cecil.ModuleDefinition.ReadModule(f))
                 {
-                    if(!ReviewedModule(i,m.Mvid,m.Assembly.Name.Name,f.Length) ||
+                    bool reviewed=item==Quick210 ? QuickIdentity(m.Mvid,m.Assembly.Name.Name,f) :
+                        ReviewedModule(i,m.Mvid,m.Assembly.Name.Name,f.Length);
+                    if(!reviewed ||
                        ResourcePolicy.Restricted(m.Assembly.Name.Name,m.Mvid))return null;
                     ids[i]=m.Mvid;
                 }
                 paths[i]=path;
             }
-            return new LanguageLead(live.Concat(steps.Select(x=>x.Id)).ToArray(),paths,ids){prior=predecessor,index=library?-1:0};
+            return new LanguageLead(live.Concat(steps.Select(x=>x.Id)).ToArray(),paths,ids,selected){prior=predecessor,index=library?-1:0};
         }
         internal bool Next(string announcement)
         {
@@ -119,8 +149,15 @@ namespace Oathforge
             if(m.ModuleVersionId!=modules[index] || ResourcePolicy.Restricted(m) || m.Assembly.IsDynamic ||
                m.Assembly.ManifestModule!=m || !string.Equals(m.Assembly.Location,paths[index],StringComparison.OrdinalIgnoreCase) ||
                plugin.Metadata.GUID!=steps[index].Id || plugin.Metadata.Name!=steps[index].Name ||
-               plugin.Metadata.Version.ToString()!=steps[index].Version)return false;
-            if(announcement!=(index+1==steps.Length ? SuiteEntry.Earlier : steps[index+1].Announcement))return false;
+               plugin.Metadata.Version.ToString()!=expected[index].Version)return false;
+            if(expected[index]==Quick210)
+            {
+                if(plugin.Instance.GetType().FullName!="QuickTeleport.QuickTeleportPlugin" ||
+                   !CompatibilityInput.Allowed(paths[index],Paths.PluginPath+Path.DirectorySeparatorChar))return false;
+                using(var f=new FileStream(paths[index],FileMode.Open,FileAccess.Read,FileShare.Read))
+                    if(!QuickIdentity(m.ModuleVersionId,m.Assembly.GetName().Name,f))return false;
+            }
+            if(announcement!=(index+1==steps.Length ? SuiteEntry.Earlier : expected[index+1].Announcement))return false;
             ++index;
             return true;
         }

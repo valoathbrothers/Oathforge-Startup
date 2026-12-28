@@ -1,8 +1,14 @@
-# Oathforge Startup 2.5 code review
+# Oathforge Startup 2.7 code review
 
-The [package](manifest.json) installs one `OathforgeStartupPublic.dll` with two BepInEx registrations. Both report 2.5.0. [Build instructions](BUILD.md) include the expected DLL hash and offline checks.
+The [package](manifest.json) installs one `OathforgeStartupPublic.dll` with two BepInEx registrations. Both report 2.7.0. [Build instructions](BUILD.md) include the expected DLL hash and offline checks.
 
-## Updates in 2.5
+## Updates in 2.7
+
+[ItemTrigger](src/ItemTrigger.cs) briefly observes the loader’s metadata lookup for SouthsilArmor 3.2.3 and Dragonlands 1.1.2 when the reviewed LoadTimeProfiler 1.3.10 build owns settings. The observer checks the loader, module identity, callback ownership, thread and timing. It removes its callback after the relevant window. It cannot authorize a settings write.
+
+Read scheduling also covers OdinArchitect 1.9.8 with OdinHorse 1.9.6, Monstrum 1.7.2 and the QuickTeleport 2.1.0 step before Dragonlands. These checks only affect eligibility for earlier reads. Unknown modules and unexpected load orders keep the normal path. The profiler can still prevent ItemStacks write grouping.
+
+## Retained from 2.5
 
 [LanguageLead](src/LanguageLead.cs), [SuiteEntry](src/SuiteEntry.cs) and [ReadGroup](src/ReadGroup.cs) check the load order and reviewed resources before earlier requests. [StartupHelpers](src/StartupHelpers.cs) recognizes the exact ItemStacks listener and the complete pairs of timing callbacks for ValPerfMonitor 1.6.1 and LoadTimeProfiler 1.3.7. An unexpected owner or extra rewrite declines that shortcut.
 
@@ -12,7 +18,7 @@ The [package](manifest.json) installs one `OathforgeStartupPublic.dll` with two 
 
 The adaptive checks store a small compatibility record in `BepInEx/cache/Oathforge-Startup.state`. Set `Enabled = false` in the `[Adaptive]` section of `001.oathforge.config.cfg` to bypass adaptive recovery. The game and other plugins remain responsible for their own files. Oathforge applies changes in memory and does not replace other plugin DLLs.
 
-A compatible update may use the normal path until the next launch. Unrecognized code may require a future release. See the [implementation notes](REVIEW.md) for checks and fallbacks.
+A compatible update may use the normal path until the next launch. Unrecognized code may require a future release.
 
 ## Changes worth reviewing
 

@@ -30,6 +30,15 @@ namespace Oathforge
                 "OdinArchitect.Assets.odinarchitect","OdinArchitect.OdinArchitect","OA_LoadAssets",53,21,true),
             new OriginalRead(5,"OdinHorse","5fa6b146-7efe-4e9e-afe4-e17a0901ec25",15693312,15021418,
                 "OdinHorse.assets.horsesets","OdinHorse.OdinHorse","LoadAssetBundle",242,49,false));
+        // Same stream APIs and resource layout, different loader modules.
+        // These pins grant no permission to batch settings for either mod.
+        private static readonly ReadGroup Builders198=new ReadGroup(
+            "TeleportBoats",Builders.Ids,
+            new[]{"0.1.9","0.4.1","0.3.1","3.0.20","1.9.8","1.9.6"},
+            new OriginalRead(4,"OdinArchitect","09faa9eb-501f-476a-9fec-dd8cd25f5b83",21391872,21165141,
+                "OdinArchitect.Assets.odinarchitect","OdinArchitect.OdinArchitect","OA_LoadAssets",53,21,true),
+            new OriginalRead(5,"OdinHorse","38782de7-8637-4d20-806f-41b980fec887",15703040,15021418,
+                "OdinHorse.assets.horsesets","OdinHorse.OdinHorse","LoadAssetBundle",242,49,false));
         internal const string Vehicles="dev.zolantris.inventorypatchdetector";
         internal static readonly ReadGroup Boats=new ReadGroup(
             "ValPerfMonitor",
@@ -58,18 +67,24 @@ namespace Oathforge
         private static readonly ReadGroup Observed604=Vessels604.Lead("ValPerfMonitor","valheimmods.ValPerfMonitor","1.6.1");
         private static readonly ReadGroup Monstrum604=Vessels604.Lead("Monstrum","Therzie.Monstrum","1.7.1");
         private static readonly ReadGroup Recorded604=Observed604.Lead("Monstrum","Therzie.Monstrum","1.7.1");
+        private static readonly ReadGroup Monstrum172=Vessels604.Lead("Monstrum","Therzie.Monstrum","1.7.2");
+        private static readonly ReadGroup Recorded172=Observed604.Lead("Monstrum","Therzie.Monstrum","1.7.2");
         internal readonly bool LoadsLibrary;
         private static readonly ReadGroup[] starts={
             // A longer lead needs the same checked chain as the smaller
             // group, plus its exact, already announced predecessor.
             Harvest.Lead("Craft From Containers","aedenthorn.CraftFromContainers","4.1.0"),
             Builders.Lead("Oathforge Startup Public",Plugin.Id,Plugin.Version),
-            Harvest, Builders, Boats,
+            Builders198.Lead("Oathforge Startup Public",Plugin.Id,Plugin.Version),
+            Harvest, Builders, Builders198, Boats,
+            Recorded172.Lead("Armory","Therzie.Armory","1.5.0"),
+            Monstrum172.Lead("Armory","Therzie.Armory","1.5.0"),
             Recorded604.Lead("Armory","Therzie.Armory","1.5.0"),
             Monstrum604.Lead("Armory","Therzie.Armory","1.5.0"),
-            Recorded604,Monstrum604,
+            Recorded604,Monstrum604,Recorded172,Monstrum172,
             Observed604,Vessels604,
             Locations54.Lead("Monstrum","Therzie.Monstrum","1.7.1"),
+            Locations54.Lead("Monstrum","Therzie.Monstrum","1.7.2"),
             Locations54.Lead("ValPerfMonitor","valheimmods.ValPerfMonitor","1.6.1"),
             Locations54,
             // Without ValPerfMonitor, one verified plugin still runs before the
@@ -80,6 +95,9 @@ namespace Oathforge
                 new[]{"1.7.0"}.Concat(Boats.Versions.Skip(1)).ToArray(),Boats.Reads),
             Harvest.Part("Jotunn",1,2),
             Builders.Part("OdinArchitect",4,2),
+            Builders198.Part("OdinArchitect",4,2),
+            Builders198.Part("OdinArchitect",4,1),
+            Builders198.Part("OdinHorse",5,1),
             Builders.Part("OdinArchitect",4,1),
             Builders.Part("OdinHorse",5,1),
             Boats.Part("More_World_Locations_AIO",1,4),

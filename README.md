@@ -2,7 +2,7 @@
   <img src="icon.png" width="128" height="128" alt="A hammer striking a glowing anvil">
 </p>
 
-<h1 align="center">Oathforge Startup 2.5</h1>
+<h1 align="center">Oathforge Startup 2.7</h1>
 
 <p align="center">
   <strong>Less loading. More longships.</strong><br><br>
@@ -14,25 +14,23 @@
   <a href="THUNDERSTORE.md">Package guide</a>
 </p>
 
-Oathforge Startup gets supported modpacks to the menu and into the world sooner. It lets Unity start some reads while other plugins are still loading and saves groups of settings together.
+Oathforge Startup gives Unity a head start on loading selected assets while other mods initialize. It also groups repeated settings saves when it can do so safely. Your installed assets stay where they are.
 
-## What’s new in 2.5
+## What’s new in 2.7
 
-**Earlier loading for supported mods**
+**Earlier reads after mod updates**
 
-Dragonlands, Valheim Armory and ValheimRAFT can start selected reads earlier when the installed versions, dependencies and load order match. Existing files stay in place. There is no second library of mod assets.
+Startup recognizes more load orders involving OdinArchitect, OdinHorse, Monstrum and QuickTeleport. It checks plugin versions, file identity and the order in which mods load before starting work early.
 
-**Fewer repeated saves**
+**Better compatibility with LoadTimeProfiler**
 
-ItemStacks can write its settings once during world entry even when both supported timing tools are installed. In one test, 1,643 save requests produced one write and the same final file.
+SouthsilArmor and Dragonlands can start selected reads even when LoadTimeProfiler 1.3.10 controls settings. Startup leaves those writes to the profiler. In testing, entering the world still took about 35 seconds longer with the profiler installed. Consider keeping it in a separate profile for diagnostics.
 
-## Measured in a modded world
+## In the field
 
-Two solo launches averaged **1 minute 36 seconds to the menu**. The earlier development build took 1 minute 44 seconds on the same route. With both timing tools installed, grouping ItemStacks saves also cut about 40 seconds from world entry in this test.
+One matched solo comparison reached the menu in **1 minute 50.65 seconds**, down from 1 minute 54.55 seconds. The next step, from the menu to spawning, took 31.03 seconds. Launch times vary, and a single comparison cannot establish a typical gain.
 
-Menu time and world entry are separate measurements. Your results depend on hardware, mod versions and load order.
-
-The test pack still logged two material errors during RAFT water mask registration on both builds. Multiplayer performance has not been verified. [See the comparison, settings and limitations](BENCHMARKS.md).
+The test used both Oathforge candidates together before final versioning. All 58 plugins loaded. Both the previous and updated builds logged two existing ValheimRAFT material errors. Multiplayer remains unverified. [See the timing breakdown](BENCHMARKS.md).
 
 ## Installation
 

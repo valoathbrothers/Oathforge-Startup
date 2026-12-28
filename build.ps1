@@ -5,15 +5,17 @@ param(
     [Parameter(Mandatory)][string]$Core,
     [string]$Csc='C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\Roslyn\csc.exe',
     [string]$OutputDirectory=(Join-Path $PSScriptRoot 'build'),
-    [Alias('CheckRelease')][switch]$CheckCandidate,
+    [Alias('CheckCandidate')][switch]$CheckRelease,
     [string]$RaftFixtures,
     [string]$ProfilerFixture,
+    [string]$NewProfilerFixture,
+    [string]$SouthsilFixture,
+    [string]$DragonFixture,
+    [string]$TeleportFixture,
     [string]$MonitorFixture,
     [switch]$Test
 )
 $ErrorActionPreference='Stop'
-# Local test identity only. Packaging and publishing are separate steps.
-$expected='CD397AFE401348C849E870893F24F8E1A5CECDD275EE1B4AC6C403F7B1240B78'
 $managed=Join-Path $Game 'valheim_Data\Managed'
 $references=@('BepInEx','0Harmony','MonoMod.RuntimeDetour','MonoMod.Utils','Mono.Cecil' |
     ForEach-Object { Join-Path $Core "$_.dll" })
@@ -24,7 +26,7 @@ foreach($path in @($Csc)+$references){
 }
 $refs=@($references|ForEach-Object {"/r:$_"})
 $src=@(Get-ChildItem -LiteralPath "$PSScriptRoot\src" -File -Filter *.cs|Sort-Object Name|ForEach-Object FullName)
-if($CheckCandidate -and $src.Count -ne 63){throw 'Expected 63 source files for this Public 2.5.0 test build.'}
+if($CheckRelease -and $src.Count -ne 64){throw 'Expected 64 source files for Public 2.7.0.'}
 $shared=@(Get-ChildItem -LiteralPath "$PSScriptRoot\adaptive" -File -Filter *.cs|Sort-Object Name|ForEach-Object FullName)
 if($shared.Count -ne 3){throw 'Expected three shared recovery sources.'}
 $src+=$shared
@@ -34,9 +36,26 @@ $dll=Join-Path $out 'OathforgeStartupPublic.dll'
 if($LASTEXITCODE){throw 'Compilation failed.'}
 $hash=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
 Write-Output "SHA-256 $hash"
-if($CheckCandidate){
-    if($hash -cne $expected){throw 'The output differs from the tested local DLL. Check toolchain and reference versions.'}
-    Write-Output 'Public 2.5.0 matched the tested local DLL.'
+if($CheckRelease){
+    $expected=(Get-Content -LiteralPath "$PSScriptRoot\verified.json" -Raw | ConvertFrom-Json).'plugins/OathforgeStartupPublic.dll'
+    if($hash -cne $expected){throw 'The output differs from verified.json. Check toolchain and reference versions.'}
+    Write-Output 'Public 2.7.0 matches the recorded release hash.'
+}
+if($NewProfilerFixture -or $SouthsilFixture -or $DragonFixture -or $TeleportFixture){
+    if(!$NewProfilerFixture -or !$SouthsilFixture -or !$ProfilerFixture -or !$DragonFixture -or !$TeleportFixture){throw 'Supply both profiler versions, SouthsilArmor, Dragonlands and QuickTeleport.'}
+    if((Get-FileHash -LiteralPath $NewProfilerFixture).Hash -cne '0893562F01F0E369040ED8413646AE84A879B4FD1E95C4CB065E961C697AA691' -or
+       (Get-FileHash -LiteralPath $SouthsilFixture).Hash -cne '0E49CE06E3CA0F8DEE34C16548079B600287666500ACA5D78BD2288DEF368C7E' -or
+       (Get-FileHash -LiteralPath $DragonFixture).Hash -cne 'FB224B917940856A7F6465393E5453160BE792D1A6289A66A54C881B0C475546' -or
+       (Get-FileHash -LiteralPath $TeleportFixture).Hash -cne 'C14D283BAA30EA8A0FCA5D60E71631D846198959F6A19D9912CA7319A618D660' -or
+       (Get-FileHash -LiteralPath $ProfilerFixture).Hash -cne 'DA8919E02A7D60EBF7590D7222FA80F4A47DAE7313E12338C7406DFE6E293069'){
+        throw 'Recheck profiler and item metadata fixtures'
+    }
+    & $Csc /nologo /warnaserror+ /optimize+ "/out:$out\ItemTriggerTests.exe" @refs "$PSScriptRoot\tests\ItemTriggerTests.cs"
+    if($LASTEXITCODE){throw 'Item activation tests failed to compile'}
+    foreach($fixture in $ProfilerFixture,$NewProfilerFixture){
+        & "$out\ItemTriggerTests.exe" "$dll" "$Core" "$managed" "$fixture" "$SouthsilFixture" "$DragonFixture" "$TeleportFixture"
+        if($LASTEXITCODE){throw 'Independent item activation checks failed'}
+    }
 }
 if($RaftFixtures){
     $fixtureRoot=Split-Path -Parent (Resolve-Path -LiteralPath $RaftFixtures).Path

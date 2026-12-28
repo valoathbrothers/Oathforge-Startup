@@ -1,5 +1,11 @@
 # Oathforge Startup
 
+## 2.7.0
+
+Added support for updated OdinArchitect, OdinHorse, Monstrum and QuickTeleport load orders. Preserved checks for earlier supported versions.
+
+Restored selected SouthsilArmor and Dragonlands reads when LoadTimeProfiler 1.3.10 controls settings. ItemStacks can still take longer during world entry in that setup. Startup does not take over those writes or store copies of third party assets.
+
 ## 2.5.0
 
 Added earlier loading paths for compatible Dragonlands, Valheim Armory and ValheimRAFT installations.

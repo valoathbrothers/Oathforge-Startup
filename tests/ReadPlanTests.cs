@@ -155,7 +155,7 @@ internal static class ReadPlanTests
             inputs.Add(id,row);
         }
         var observed=Activator.CreateInstance(lead,All,null,new object[]{ids,ids,
-            entries.Select(x=>(Guid)Get(x,"Module")).ToArray()},null);
+            entries.Select(x=>(Guid)Get(x,"Module")).ToArray(),lead.GetField("steps",Static).GetValue(null)},null);
         var stage=lead.GetProperty("Starting",All);
         for(int at=-1;at<=11;at++){
             lead.GetField("index",All).SetValue(observed,at);
@@ -177,6 +177,24 @@ internal static class ReadPlanTests
             return (bool)fitLong.Invoke(null,new object[]{p,live});
         }
         Check(Long(longer,seen));
+        const string quickId="elg.QuickTeleport";
+        var oldQuick=inputs[quickId];
+        foreach(var version in new[]{"2.1.0","2.1.1","2.0.10","2.1.0.1"})
+        {
+            var replacement=Data(quickId,version);
+            inputs[quickId]=replacement;
+            Set(replacement,"Metadata",Activator.CreateInstance(metadata,new object[]{quickId,"QuickTeleport",version}));
+            Check(Long(longer,seen)==(version=="2.1.0"));
+            Check(ok(sorted,seen)==(version=="2.1.0"));
+            var shuffled=(string[])sorted.Clone();
+            int q=Array.IndexOf(shuffled,quickId);
+            shuffled[q]=sorted[q+1];shuffled[q+1]=sorted[q];
+            Check(!ok(shuffled,seen));
+            Set(replacement,"Metadata",Activator.CreateInstance(metadata,new object[]{quickId,"Other",version}));
+            Check(!Long(longer,seen) && !ok(sorted,seen));
+        }
+        inputs[quickId]=oldQuick;
+        Check(Long(longer,seen) && ok(sorted,seen));
         Check(!Long(longer,null));
         Check(!Long(sorted,seen));
         Check(!Long(longer,seen.Concat(new[]{library}).ToArray()));
@@ -294,7 +312,7 @@ internal static class ReadPlanTests
         var check=lib.GetType("Oathforge.ReadPredecessors",true);
         var members=(Array)check.GetField("supported",Static).GetValue(null);
         var match=check.GetMethod("Matches",Static);
-        Check(members.Length==27);
+        Check(members.Length==30);
         var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var modules=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach(var entry in members){
