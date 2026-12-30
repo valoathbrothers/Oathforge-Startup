@@ -22,13 +22,15 @@ namespace Oathforge
                 Announcement="["+name+" "+version+"] ("+id+")";
             }
         }
+        private static readonly Step MaxRooms=new Step("digitalroot.mods.maxdungeonrooms","Max Dungeon Rooms","2.0.42",
+            "3d4df97a-0686-455f-b4e1-57e0e2cade5f");
         private static readonly Step[] steps={
             new Step("com.frenvius.Valharvest","Valharvest","3.4.4","507f73ef-3cfc-4543-b396-a203b0020b5e"),
             new Step("com.maxsch.valheim.MultiUserChest","MultiUserChest","0.6.2","9193039f-ddb6-445b-ba99-8ba5a538206b"),
             new Step("com.ValheimModding.NewtonsoftJsonDetector","Newtonsoft.Json Detector","1.0.0","cf7d12a1-4552-4905-bb2d-7b83e74d7122"),
             new Step("com.ValheimModding.YamlDotNetDetector","YamlDotNet Detector","1.0.0","258e48bf-5df3-4a27-86c7-aa6959fbba2b"),
             new Step("dev.zolantris.inventorypatchdetector","Inventory Patch Detector","1.0.0","a97e7d60-1119-4204-b2c4-4f74185d14a8"),
-            new Step("digitalroot.mods.maxdungeonrooms","Max Dungeon Rooms","2.0.42","3d4df97a-0686-455f-b4e1-57e0e2cade5f"),
+            MaxRooms,
             new Step("elg.QuickTeleport","QuickTeleport","2.0.9","3281d593-3fb3-4eba-8e98-e156464a5fd3"),
             new Step("goldenrevolver.quick_stack_store","Quick Stack - Store - Sort - Trash - Restock","1.4.16","62f4d0c5-db24-4123-8adb-8e8676735d38"),
             new Step("ishid4.mods.betterarchery","Better Archery","2.0.5","9597fda4-c7b4-4262-9d1b-abce6260b6af")
@@ -37,27 +39,38 @@ namespace Oathforge
         // Pin the exact reviewed second version without changing the original plan.
         private static readonly Step Quick210=new Step("elg.QuickTeleport","QuickTeleport","2.1.0",
             "b98ace08-cc1b-41db-b11f-f88ff615ff4b");
+        private static readonly Step Expand187=new Step("expand_world_data","Expand World Data","1.87",
+            "646482b5-9345-49d9-9c12-866607efd1b3");
+        private static readonly Step[] quickPlan=steps.Select(x=>x.Id==Quick210.Id?Quick210:x).ToArray();
+        private static readonly Step[] expandedPlan=quickPlan.Select(x=>x==MaxRooms?Quick210:x==Quick210?Expand187:x).ToArray();
         private static Step[] PlanSteps(ReadSchedule plan)
         {
             if(!plan.Info.TryGetValue(Quick210.Id,out var entry) ||
                 entry?.Metadata?.Version?.ToString()!=Quick210.Version)return steps;
-            return steps.Select(x=>x.Id==Quick210.Id?Quick210:x).ToArray();
+            // The installed profile has no Max Dungeon Rooms. Expand World Data
+            // follows QuickTeleport. It is a predecessor only. Its export,
+            // migration and watcher setup must still run in the original order.
+            return !plan.Info.ContainsKey(MaxRooms.Id) && plan.Info.ContainsKey(Expand187.Id)?expandedPlan:quickPlan;
         }
-        private static bool QuickFile(Stream stream)
+        private static bool ExactFile(Stream stream,int length,string digest)
         {
-            if(stream==null || !stream.CanSeek || !stream.CanRead || stream.CanWrite || stream.Length!=485376)return false;
+            if(stream==null || !stream.CanSeek || !stream.CanRead || stream.CanWrite || stream.Length!=length)return false;
             var saved=stream.Position;
             try
             {
                 stream.Position=0;
                 using(var sha=System.Security.Cryptography.SHA256.Create())
-                    return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","")==
-                        "C14D283BAA30EA8A0FCA5D60E71631D846198959F6A19D9912CA7319A618D660";
+                    return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","")==digest;
             }
             finally{stream.Position=saved;}
         }
+        private static bool QuickFile(Stream stream)=>ExactFile(stream,485376,
+            "C14D283BAA30EA8A0FCA5D60E71631D846198959F6A19D9912CA7319A618D660");
         private static bool QuickIdentity(Guid module,string name,Stream stream) =>
             module==Quick210.Module && name=="QuickTeleport" && QuickFile(stream);
+        private static bool ExpandIdentity(Guid module,string name,Stream stream) =>
+            module==Expand187.Module && name=="ExpandWorldData" && ExactFile(stream,941568,
+                "712978AF288162E51600E0BE23E1A9BA0D924EA2962099AF5963A24E395D2F75");
         internal static string First=>steps[0].Announcement;
         // Inventory Patch Detector kept its ID and version in ValheimVehicles 6.0.4.
         // Pin the module seen on disk, then require that exact module at arrival.
@@ -93,10 +106,12 @@ namespace Oathforge
         internal static bool Fits(ReadSchedule plan,IEnumerable<string> live)
         {
             if(plan==null || live==null)return false;
-            string[] ids=steps.Select(x=>x.Id).ToArray();
-            return plan.Before(live,ids,PlanSteps(plan).Select(x=>x.Version).ToArray()) &&
+            var selected=PlanSteps(plan);
+            string[] ids=selected.Select(x=>x.Id).ToArray();
+            return plan.Before(live,ids,selected.Select(x=>x.Version).ToArray()) &&
                 plan.BeforeDragonlands(live.Concat(ids.Take(ids.Length-1))) &&
-                steps.All(x=>plan.Info[x.Id].Metadata.Name==x.Name);
+                selected.All(x=>plan.Info[x.Id].Metadata.Name==x.Name) &&
+                (!selected.Contains(Expand187) || !plan.Info[Expand187.Id].Dependencies.Any());
         }
         internal static LanguageLead Check(ReadSchedule plan,string root,bool library)
         {
@@ -124,6 +139,7 @@ namespace Oathforge
                 using(var m=Mono.Cecil.ModuleDefinition.ReadModule(f))
                 {
                     bool reviewed=item==Quick210 ? QuickIdentity(m.Mvid,m.Assembly.Name.Name,f) :
+                        item==Expand187 ? ExpandIdentity(m.Mvid,m.Assembly.Name.Name,f) :
                         ReviewedModule(i,m.Mvid,m.Assembly.Name.Name,f.Length);
                     if(!reviewed ||
                        ResourcePolicy.Restricted(m.Assembly.Name.Name,m.Mvid))return null;
@@ -131,7 +147,7 @@ namespace Oathforge
                 }
                 paths[i]=path;
             }
-            return new LanguageLead(live.Concat(steps.Select(x=>x.Id)).ToArray(),paths,ids,selected){prior=predecessor,index=library?-1:0};
+            return new LanguageLead(live.Concat(selected.Select(x=>x.Id)).ToArray(),paths,ids,selected){prior=predecessor,index=library?-1:0};
         }
         internal bool Next(string announcement)
         {
@@ -143,12 +159,12 @@ namespace Oathforge
                 index=0;
                 return true;
             }
-            if(!Chainloader.PluginInfos.TryGetValue(steps[index].Id,out var plugin) || plugin.Instance==null ||
+            if(!Chainloader.PluginInfos.TryGetValue(expected[index].Id,out var plugin) || plugin.Instance==null ||
                 !string.Equals(plugin.Location,paths[index],StringComparison.OrdinalIgnoreCase))return false;
             var m=plugin.Instance.GetType().Module;
             if(m.ModuleVersionId!=modules[index] || ResourcePolicy.Restricted(m) || m.Assembly.IsDynamic ||
                m.Assembly.ManifestModule!=m || !string.Equals(m.Assembly.Location,paths[index],StringComparison.OrdinalIgnoreCase) ||
-               plugin.Metadata.GUID!=steps[index].Id || plugin.Metadata.Name!=steps[index].Name ||
+               plugin.Metadata.GUID!=expected[index].Id || plugin.Metadata.Name!=expected[index].Name ||
                plugin.Metadata.Version.ToString()!=expected[index].Version)return false;
             if(expected[index]==Quick210)
             {
@@ -156,6 +172,13 @@ namespace Oathforge
                    !CompatibilityInput.Allowed(paths[index],Paths.PluginPath+Path.DirectorySeparatorChar))return false;
                 using(var f=new FileStream(paths[index],FileMode.Open,FileAccess.Read,FileShare.Read))
                     if(!QuickIdentity(m.ModuleVersionId,m.Assembly.GetName().Name,f))return false;
+            }
+            if(expected[index]==Expand187)
+            {
+                if(plugin.Instance.GetType().FullName!="ExpandWorldData.EWD" ||
+                   !CompatibilityInput.Allowed(paths[index],Paths.PluginPath+Path.DirectorySeparatorChar))return false;
+                using(var f=new FileStream(paths[index],FileMode.Open,FileAccess.Read,FileShare.Read))
+                    if(!ExpandIdentity(m.ModuleVersionId,m.Assembly.GetName().Name,f))return false;
             }
             if(announcement!=(index+1==steps.Length ? SuiteEntry.Earlier : expected[index+1].Announcement))return false;
             ++index;

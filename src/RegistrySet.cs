@@ -20,6 +20,9 @@ namespace Oathforge
             new[]{"southsil.SouthsilArmor","Therzie.Armory"},new[]{"3.2.3","1.5.0"},
             "Armory","f1036390-0b10-4fbc-af15-901a45814f13",46139904,
             new[]{"armory","armorystation"},new[]{26865129,18659209});
+        internal const string Armory152="7c2d9e41-3a6b-4f15-8d27-1e9b0c4a5f62";
+        internal static readonly RegistrySet Equipment152=new RegistrySet(
+            Equipment.Ids,new[]{"3.2.3","1.5.2"},"Armory",Armory152,46147584,Equipment.Labels,Equipment.sizes);
         internal readonly Guid Module;
         internal readonly string Name;
         internal readonly string[] Ids,Versions,Labels;

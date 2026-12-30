@@ -60,7 +60,7 @@ namespace Oathforge
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static bool FromOwner(BindingTarget target,string path,string root,bool inRaft=false,MethodBase only=null)
+        internal static bool FromOwner(BindingTarget target,string path,string root,bool inRaft=false,MethodBase only=null,bool checkClosed=false)
         {
             bool bind=false;
             for(int i=1;i<=24;i++)
@@ -73,13 +73,14 @@ namespace Oathforge
                     continue;
                 }
                 if(bind && only is MethodInfo generic && generic.IsGenericMethodDefinition)
-                    return method is MethodInfo m && m.IsGenericMethod && Equals(m.GetGenericMethodDefinition(),generic);
+                    return method is MethodInfo m && m.IsGenericMethod && Equals(m.GetGenericMethodDefinition(),generic) &&
+                        (!checkClosed || StartupHelpers.Unmodified(m));
                 if(bind)return only!=null ? Equals(method,only) : target.MatchesCaller(path,root,method,inRaft,
                     target.NeedsParent ? new StackFrame(i+1,false).GetMethod() : null);
                 // Skip loader internals and generated wrappers only. A mod callback
                 // before reaching Bind is a different operation, even for the owner.
                 var type=method.DeclaringType;
-                if(type==typeof(ConfigBatch) || type==typeof(ConstructorSaves) || type==typeof(RegistrationWrites) || type==typeof(MenuComments))continue;
+                if(type==typeof(ConfigBatch) || type==typeof(LayoutScope) || type==typeof(ConstructorSaves) || type==typeof(RegistrationWrites) || type==typeof(MenuComments))continue;
                 if(type==null && method.Name.Contains("OnSettingChanged"))continue;
                 if(type!=null && type.Namespace=="BepInEx.Configuration" &&
                     method.Module==typeof(ConfigFile).Module)continue;

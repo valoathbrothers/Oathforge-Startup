@@ -26,6 +26,11 @@ namespace Oathforge
         private int deferred, writes, explicitWrites;
         private BindingTarget target;
         private BindingScope scope;
+        private LayoutScope layout;
+        private ConfigEntry<bool> layoutOption,batchOption,defaultOption,adaptiveOption;
+        private ConfigEntry<string> selectedFiles;
+        private string startupFiles;
+        private int warfareInitial,warfareReloads;
         private ConfigFile pending;
         private ConfigFile raftFile;
         private bool groupRaft;
@@ -69,7 +74,8 @@ namespace Oathforge
         {
             try
             {
-                batch=Config.Bind("Startup","BatchBindings",true,"Coalesce repeated binding saves for selected existing config files during plugin initialization only.").Value;
+                batchOption=Config.Bind("Startup","BatchBindings",true,"Coalesce repeated binding saves for selected existing config files during plugin initialization only.");
+                batch=batchOption.Value;
                 bool reuse=Config.Bind("Startup","ReuseDescriptions",true,"Reuse unchanged loader-generated config comments within one plugin startup. Never caches current setting values.").Value;
                 if(!batch && !reuse)return;
                 if(typeof(ConfigFile).Module.ModuleVersionId!=new Guid("fca32019-e8e4-4f4f-9f48-9fcb90a6b753"))
@@ -82,10 +88,11 @@ namespace Oathforge
                 Recovery.Start(this,"Startup",Config,s=>Logger.LogInfo(s),trackPlugins);
                 bool firstPieces=batch && Config.Bind("Startup","FirstArchitectPieces",true,
                     "Allow later piece settings to group after OdinArchitect creates its own verified file on first launch.").Value;
-                string names=Config.Bind("Startup","Files",
+                selectedFiles=Config.Bind("Startup","Files",
                     string.Join(",",new List<string>(System.Linq.Enumerable.Distinct(Array.ConvertAll(BindingTarget.Known,t=>t.FileName)))),
-                    "Supported config filenames. Unknown versions use normal saves. FirstArchitectPieces requires its filename here. Restart after changes.").Value;
-                foreach(string name in names.Split(','))
+                    "Supported config filenames. Unknown versions use normal saves. FirstArchitectPieces requires its filename here. Restart after changes.");
+                startupFiles=selectedFiles.Value;
+                foreach(string name in startupFiles.Split(','))
                 {
                     string file=name.Trim();
                     if(!BindingTarget.IsKnown(file)) continue;
@@ -101,8 +108,15 @@ namespace Oathforge
                     "Group only automatic configuration writes during the supported RAFT menu registration.").Value;
                 itemSettingsEnabled=batch && Config.Bind("Startup","GroupItemSettings",true,
                     "Group automatic ItemStacks binding writes during menu setup and the next verified item registration.").Value;
-                groupDefaults=batch && Config.Bind("Startup","GroupInitialDefaults",true,
-                    "For verified mods, group automatic writes of settings still being constructed into an already pending startup save.").Value;
+                if(batch)
+                {
+                    defaultOption=Config.Bind("Startup","GroupInitialDefaults",true,
+                        "For verified mods, group automatic writes of settings still being constructed into an already pending startup save.");
+                    groupDefaults=defaultOption.Value;
+                    if(Recovery.Enabled && Config.TryGetEntry("Adaptive","Enabled",out adaptiveOption))
+                        layoutOption=Config.Bind("Startup","GroupSharedLayouts",true,
+                            "Group repeated automatic writes inside reviewed weather, terrain and Therzie settings blocks. Requires Adaptive, BatchBindings and GroupInitialDefaults.");
+                }
                 var comments=AccessTools.Method(typeof(ConfigEntryBase),nameof(ConfigEntryBase.WriteDescription));
                 if(comments==null || Harmony.GetPatchInfo(comments)?.Owners.Count>0 ||
                    Harmony.GetPatchInfo(AccessTools.Method(typeof(TomlTypeConverter),nameof(TomlTypeConverter.ConvertToString)))?.Owners.Count>0)reuse=false;
@@ -343,8 +357,9 @@ namespace Oathforge
 
         private bool JoinDefault(ConfigFile file,ConfigEntryBase entry)
         {
-            if(!active || flushing || target==null || Thread.CurrentThread!=owner ||
-               !ConstructorSaves.IsNewBinding(file,entry,pending))return false;
+            if(!active || flushing || Thread.CurrentThread!=owner)return false;
+            if(layout!=null && layout.Open)return CheckWrite(file) && layout.Join(file,entry);
+            if(target==null || !ConstructorSaves.IsNewBinding(file,entry,pending))return false;
             if(ReferenceEquals(file,raftFile) && (raftWindow==null || !raftWindow.Allowed()))return false;
             if(scope!=null && !scope.Open)return false;
             bool known=ConstructorSaves.FromOwner(target,file.ConfigFilePath,Paths.ConfigPath,ReferenceEquals(file,raftFile));
@@ -370,13 +385,15 @@ namespace Oathforge
         private static bool BeforeSave(ConfigFile __instance)
         {
             var c=current;
-            if(ReferenceEquals(c,null) || !c.active || c.saveConflict || c.flushing || Thread.CurrentThread!=c.owner) return true;
+            if(ReferenceEquals(c,null) || !c.active || c.flushing || Thread.CurrentThread!=c.owner) return true;
+            if(c.saveConflict)return c.layout==null || c.layout.BeforeSave(__instance,false);
             if(c.loading==SuiteEntry.Earlier)MemoryRequest.OnConfiguration(c.hook);
             if(!c.sequenceTried && c.bundles!=null && c.loading==ItemPipeline.Window)
             {
                 c.sequenceTried=true;
                 ItemPipeline.TryBegin(c.hook,c.Logger);
             }
+            if(c.layout!=null && c.layout.Open)return c.layout.BeforeSave(__instance,c.CheckWrite(__instance));
             try
             {
                 if(!c.CheckWrite(__instance))return true;
@@ -419,7 +436,7 @@ namespace Oathforge
             catch(Exception){return true;}
         }
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-        internal static bool BindingCaller(BindingTarget target, string path, bool inRaft,MethodBase only=null,bool finalOnly=false)
+        internal static bool BindingCaller(BindingTarget target, string path, bool inRaft,MethodBase only=null,bool finalOnly=false,bool checkClosed=false)
         {
             bool binding=false;
             // On this Mono build StackTrace constructs StackFrame objects up to
@@ -428,11 +445,12 @@ namespace Oathforge
             {
                 var method=new StackFrame(i,false).GetMethod();
                 if(method==null)return false;
-                if(method.DeclaringType==typeof(ConfigBatch) || method.DeclaringType==typeof(RegistrationWrites) ||
+                if(method.DeclaringType==typeof(ConfigBatch) || method.DeclaringType==typeof(LayoutScope) || method.DeclaringType==typeof(RegistrationWrites) ||
                     method.DeclaringType==typeof(MenuComments))continue;
                 if(method.DeclaringType==typeof(ConfigFile) && method.Name=="Bind"){binding=true;continue;}
                 if(binding && only is MethodInfo generic && generic.IsGenericMethodDefinition)
-                    return method is MethodInfo m && m.IsGenericMethod && Equals(m.GetGenericMethodDefinition(),generic);
+                    return method is MethodInfo m && m.IsGenericMethod && Equals(m.GetGenericMethodDefinition(),generic) &&
+                        (!checkClosed || StartupHelpers.Unmodified(m));
                 if(binding)return only!=null ? Equals(method,only) : target.MatchesCaller(path,Paths.ConfigPath,method,inRaft,
                     target.NeedsParent ? new StackFrame(i+1,false).GetMethod() : null);
                 // Never cross a settings notification to reach the ItemStacks
@@ -460,6 +478,14 @@ namespace Oathforge
             var c=current;
             if(ReferenceEquals(c,null) || !c.active || c.flushing || Thread.CurrentThread!=c.owner) return;
             if(c.loading==SuiteEntry.Earlier)MemoryRequest.OnConfiguration(c.hook);
+            c.layout?.Reload(__instance);
+            if(c.layoutOption!=null && string.Equals(Path.GetFileName(__instance.ConfigFilePath),"Therzie.Warfare.cfg",StringComparison.OrdinalIgnoreCase))
+            {
+                var frames=new StackTrace(1,false).GetFrames();
+                if(frames!=null && Array.Exists(frames,f=>f.GetMethod()?.DeclaringType==typeof(ConfigFile) &&
+                    f.GetMethod().IsConstructor))++c.warfareInitial;
+                else ++c.warfareReloads;
+            }
             if(c.raftWindow!=null && ReferenceEquals(c.raftWindow.File,__instance))c.raftWindow.Stop();
             if(c.target?.Fresh!=null && string.Equals(__instance.ConfigFilePath,c.missingArchitect,StringComparison.OrdinalIgnoreCase))
                 c.target.Fresh.Stop();
@@ -526,12 +552,24 @@ namespace Oathforge
                 Logger.LogInfo("Config hooks changed. Keeping standard comments.");
             }
         }
+        private bool LayoutEnabled() =>
+            active && batch && groupDefaults && defaultHook && !saveConflict && pending==null && target==null &&
+            layoutOption!=null && layoutOption.Value && adaptiveOption.Value && batchOption.Value && defaultOption.Value &&
+            selectedFiles.Value==startupFiles;
+        private void EndLayout()
+        {
+            var old=layout;
+            layout=null;
+            old?.Release();
+        }
         public void LogEvent(object sender,LogEventArgs args)
         {
-            if(!active || flushing || owner!=Thread.CurrentThread ||
-                args.Source.SourceName!="BepInEx" || !(args.Data is string message))return;
+            if(!active || flushing || owner!=Thread.CurrentThread)return;
+            if(layout!=null && (args.Level&(LogLevel.Error|LogLevel.Fatal))!=0)layout.OnFailure();
+            if(args.Source.SourceName!="BepInEx" || !(args.Data is string message))return;
             if(message.StartsWith("Loading [",StringComparison.Ordinal))
             {
+                EndLayout();
                 emission?.Recheck();
                 scope?.Release();
                 scope=null;
@@ -559,7 +597,13 @@ namespace Oathforge
                     Logger.LogInfo("Unverified settings header or migration. Standard writes retained for "+target.FileName);
                     target=null;
                 }
-                if(target==null && batch && BindingTarget.KnownOtherVersion(message))
+                if(LayoutEnabled())
+                {
+                    var plan=LayoutPlan.Select(message);
+                    if(plan!=null && (!plan.Therzie || allowed.Contains(Path.Combine(Paths.ConfigPath,plan.Id+".cfg"))))
+                        layout=LayoutScope.Arm(plan,hook,Logger,LayoutEnabled);
+                }
+                if(target==null && layout==null && batch && BindingTarget.KnownOtherVersion(message))
                     Logger.LogInfo("Version-specific config grouping skipped for "+message.Substring(8)+". Standard writes retained.");
                 if(batch && target?.FileName==BindingScope.Fuel+".cfg")
                     scope=new BindingScope(Id,EndFuelSetup);
@@ -575,6 +619,7 @@ namespace Oathforge
             }
             else if(message.StartsWith("Chainloader startup complete",StringComparison.Ordinal))
             {
+                EndLayout();
                 if(metadata==null)emission?.Stop();
                 if(emission!=null)Logger.LogInfo(emission.Summary);
                 scope?.Release();
@@ -600,6 +645,8 @@ namespace Oathforge
                 if(changes!=null && clean)
                     Logger.LogInfo(changes.Snapshot(Path.Combine(Paths.BepInExRootPath,"cache")));
                 Logger.LogInfo("Startup plugin names read="+(namesReader?.Reads ?? 0));
+                if(layoutOption!=null)Logger.LogInfo("Warfare config reads at construction="+warfareInitial+
+                    " laterReloads="+warfareReloads+" during plugin loading.");
                 if(descriptions!=null)
                 {
                     Logger.LogInfo("Plugin starts observed="+detected+" config comments reused="+descriptions.Hits+
@@ -677,9 +724,10 @@ namespace Oathforge
             ItemPipeline.End(Logger);
             BundleReads.Active=null;
         }
-        public void Dispose(){FinishReads();emission?.Stop();active=false;scope?.Release();scope=null;languageJson?.Release();ConstructorSaves.CanJoin=null;Flush();}
+        public void Dispose(){EndLayout();FinishReads();emission?.Stop();active=false;scope?.Release();scope=null;languageJson?.Release();ConstructorSaves.CanJoin=null;Flush();}
         private void Cleanup()
         {
+            EndLayout();
             CloseItemTrigger();
             StreamSuite.End();
             ItemPipeline.End(Logger);
@@ -768,7 +816,7 @@ namespace Oathforge
             {
                 if(groupDefaults && descriptions!=null &&
                    allowed.Contains(Path.Combine(Paths.ConfigPath,MenuComments.PluginId+".cfg")))
-                    MenuNotifications.Prepare();
+                    MenuNotifications.Prepare(Recovery.Enabled);
                 try
                 {
                     items=RegistrationWrites.InstallItems(Logger,itemPath);

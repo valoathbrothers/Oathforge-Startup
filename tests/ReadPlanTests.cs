@@ -195,6 +195,42 @@ internal static class ReadPlanTests
         }
         inputs[quickId]=oldQuick;
         Check(Long(longer,seen) && ok(sorted,seen));
+        // Replace the disabled Max Dungeon Rooms with the actual Expand World
+        // Data step after QuickTeleport. Keep the older order independently valid.
+        const string max="digitalroot.mods.maxdungeonrooms",ewd="expand_world_data";
+        var oldMax=inputs[max];
+        inputs.Remove(max);
+        var modern=sorted.Where(x=>x!=max).ToList();
+        modern.Insert(modern.IndexOf(quickId)+1,ewd);
+        object Entry(string id,string title,string ver)
+        {
+            var value=Data(id,ver);
+            Set(value,"Metadata",Activator.CreateInstance(metadata,new object[]{id,title,ver}));
+            return value;
+        }
+        inputs[quickId]=Entry(quickId,"QuickTeleport","2.1.0");
+        inputs[ewd]=Entry(ewd,"Expand World Data","1.87");
+        Check(ok(modern.ToArray(),seen));
+        Check(Long(seen.Concat(new[]{library}).Concat(modern.Skip(1)).ToArray(),seen));
+        Check(!ok(sorted,seen));
+        foreach(var id in modern){
+            Check(!ok(modern.Where(k=>k!=id).ToArray(),seen));
+            var shuffled=modern.ToList();
+            shuffled.Insert(shuffled.IndexOf(id),"unknown");
+            Check(!ok(shuffled.ToArray(),seen));
+        }
+        foreach(var ver in new[]{"1.87.0","1.88","1.86"}){
+            inputs[ewd]=Entry(ewd,"Expand World Data",ver);
+            Check(!ok(modern.ToArray(),seen));
+        }
+        inputs[ewd]=Entry(ewd,"Expand World Data 2","1.87");
+        Check(!ok(modern.ToArray(),seen));
+        inputs[ewd]=Entry(ewd,"Expand World Data","1.87");
+        inputs[quickId]=oldQuick;
+        Check(!ok(modern.ToArray(),seen));
+        inputs.Remove(ewd);
+        inputs.Add(max,oldMax);
+        Check(Long(longer,seen) && ok(sorted,seen));
         Check(!Long(longer,null));
         Check(!Long(sorted,seen));
         Check(!Long(longer,seen.Concat(new[]{library}).ToArray()));
@@ -287,6 +323,15 @@ internal static class ReadPlanTests
         Check(!ok(newer,none,libDep,Dep(extension,1)));
         Check(!ok(newer,none,libDep,Dep(extension+"2",2)));
         Check(!ok(newer,none,libDep,soft,soft));
+        var current=suite.GetField("Armory1391",Static).GetValue(null);
+        Check(ok(current,none,libDep,soft));
+        Check(ok(current,none,soft,libDep));
+        Check(!ok(current,none,libDep));
+        Check(!ok(current,new[]{extension},libDep,soft));
+        Check(!ok(current,new[]{extension.ToLowerInvariant()},libDep,soft));
+        Check(!ok(current,none,libDep,Dep(extension,1)));
+        Check(!ok(current,none,libDep,Dep(extension+"2",2)));
+        Check(!ok(current,none,libDep,soft,soft));
     }
     static void Main(string[] args)
     {
@@ -312,7 +357,7 @@ internal static class ReadPlanTests
         var check=lib.GetType("Oathforge.ReadPredecessors",true);
         var members=(Array)check.GetField("supported",Static).GetValue(null);
         var match=check.GetMethod("Matches",Static);
-        Check(members.Length==30);
+        Check(members.Length==35);
         var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var modules=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach(var entry in members){

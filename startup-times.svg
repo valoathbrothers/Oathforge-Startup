@@ -1,30 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="300" viewBox="0 0 960 300" role="img" aria-labelledby="title desc">
-  <title id="title">Time from launch to first spawn</title>
-  <desc id="desc">The menu and first world load together took 165.11 seconds in version 1.0 and 122.98 seconds in 2.0.</desc>
-  <rect width="960" height="300" rx="16" fill="#0e1b29"/>
-  <g fill="#edf4fc" font-family="Segoe UI, Arial, sans-serif">
-    <text x="36" y="48" font-weight="700" font-size="29">Time from launch to first spawn</text>
-    <text x="924" y="46" text-anchor="end" font-weight="600" font-size="18" fill="#eac381">Lower is better</text>
-    <text x="36" y="110.5" font-weight="600" font-size="21">1.0</text>
-    <rect x="111" y="82" width="392.73" height="43" rx="0" fill="#67cfcd"/>
-    <rect x="503.73" y="82" width="275.96" height="43" fill="#f3c379"/>
-    <g fill="#0e1b29" font-size="19" font-weight="600" text-anchor="middle">
-      <text x="307.36424999999997" y="110.5">96.97 s</text>
-      <text x="641.70795" y="110.5">68.14 s</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 362" width="760" height="362" role="img" aria-labelledby="title desc">
+  <title id="title">Time to interactive menu in seconds</title>
+  <desc id="desc">With Performance 3.7.0, mean time fell from 141.20 to 121.48 seconds. With 3.7.1 it fell from 139.41 to 117.35 seconds. Two launches per bar.</desc>
+  <rect width="760" height="362" fill="#122431" rx="16"/>
+  <g font-family="Segoe UI, Arial, sans-serif" fill="#f4f6ef">
+    <text x="28" y="40" font-size="25" font-weight="bold">Time to interactive menu</text>
+    <text x="28" y="67" font-size="16" fill="#bfced7">Mean of two launches per bar · seconds · lower is faster</text>
+    <g transform="translate(28 102)">
+      <text font-size="18" font-weight="bold" fill="#e8c185">Performance 3.7.0</text>
+      <text y="36" font-size="17">Startup 2.7</text>
+      <rect x="112" y="17" width="501.26" height="24" rx="3" fill="#a5bacc"/>
+      <text x="625.26" y="36" font-size="17" font-weight="bold">141.20 s</text>
+      <text y="74" font-size="17">Startup 3.0</text>
+      <rect x="112" y="55" width="431.25" height="24" rx="3" fill="#6ed9be"/>
+      <text x="555.25" y="74" font-size="17" font-weight="bold">121.48 s</text>
     </g>
-    <text x="793.69" y="110.5" font-size="22" font-weight="700">165.11 s</text>
-    <text x="36" y="183.5" font-weight="600" font-size="21">2.0</text>
-    <rect x="111" y="155" width="374.33" height="43" rx="0" fill="#67cfcd"/>
-    <rect x="485.33" y="155" width="123.73" height="43" fill="#f3c379"/>
-    <g fill="#0e1b29" font-size="19" font-weight="600" text-anchor="middle">
-      <text x="298.164675" y="183.5">92.43 s</text>
-      <text x="547.1951250000001" y="183.5">30.55 s</text>
+    <g transform="translate(28 229)">
+      <text font-size="18" font-weight="bold" fill="#e8c185">Performance 3.7.1</text>
+      <text y="36" font-size="17">Startup 2.7</text>
+      <rect x="112" y="17" width="494.91" height="24" rx="3" fill="#a5bacc"/>
+      <text x="618.91" y="36" font-size="17" font-weight="bold">139.41 s</text>
+      <text y="74" font-size="17">Startup 3.0</text>
+      <rect x="112" y="55" width="416.59" height="24" rx="3" fill="#6ed9be"/>
+      <text x="540.59" y="74" font-size="17" font-weight="bold">117.35 s</text>
     </g>
-    <text x="623.06" y="183.5" font-size="22" font-weight="700">122.98 s</text>
-    <rect x="36" y="251" width="16" height="16" rx="3" fill="#67cfcd"/>
-    <text x="64" y="265" fill="#d2dfea" font-size="18">Launch to menu</text>
-    <rect x="250" y="251" width="16" height="16" rx="3" fill="#f3c379"/>
-    <text x="278" y="265" fill="#d2dfea" font-size="18">Menu to player</text>
-    <text x="924" y="265" fill="#bbcddd" font-size="18" text-anchor="end">Two launches per version  ·  Performance 3.0</text>
   </g>
 </svg>

@@ -44,6 +44,10 @@ namespace Oathforge
     {
         [ThreadStatic] private static MenuNotifications active;
         private readonly List<ConfigFile> files=new List<ConfigFile>(4);
+        private readonly List<ConfigFile> discovered=new List<ConfigFile>();
+        private readonly List<ConfigFile> declined=new List<ConfigFile>();
+        private Func<ConfigFile,bool> discover;
+        private int adaptiveEvents;
         private bool attempted,matched,enabled;
         private NotificationCursor running;
         private Func<bool> castUnchanged;
@@ -57,10 +61,12 @@ namespace Oathforge
                 case "southsil.SouthsilArmor":
                     return version==new Version("3.2.3") && module==new Guid("c5f0e9ab-5438-4fd2-9d7f-ac8e2f189ecf");
                 case "Therzie.Warfare":
-                    return version==new Version("2.0.0") && module==new Guid("b3e58d0e-1f6e-412c-b864-f5da61480617") ||
+                    return version==new Version("2.0.4") && module==new Guid("a679d15d-c97d-43a7-9708-ec695eae5b26") ||
+                        version==new Version("2.0.0") && module==new Guid("b3e58d0e-1f6e-412c-b864-f5da61480617") ||
                         version==new Version("2.0.1") && module==new Guid("e7da2730-8720-47e5-af4e-cf036bb50840");
                 case "MidnightsFX.ValheimArmory":
-                    return version==new Version("1.38.1") && module==new Guid("4e348304-4e74-4705-be94-88c5a2565ff5") ||
+                    return version==new Version("1.39.1") && module==new Guid("6bf896db-f4ae-4380-a577-ceeb9ac7a80f") ||
+                        version==new Version("1.38.1") && module==new Guid("4e348304-4e74-4705-be94-88c5a2565ff5") ||
                         version==new Version("1.39.0") && module==new Guid("6f939046-48d9-4986-89a7-bad7d4aa2630");
                 case "blacks7ar.MagicPlugin":
                     return version==new Version("2.2.2") && module==new Guid("54162f35-ce8b-4fc7-9051-df9e944991b0");
@@ -75,6 +81,49 @@ namespace Oathforge
             if(file==null || file.GetType()!=typeof(ConfigFile) ||
                !string.Equals(file.ConfigFilePath,Path.Combine(Paths.ConfigPath,id+".cfg"),StringComparison.Ordinal))return;
             files.Add(file);
+        }
+
+        // The changing plugin supplies no code to the fast path. Match a large
+        // stock delegate snapshot, and only on the live plugin's own file.
+        // This grants no permission to combine writes or preload resources.
+        internal static bool SameOwner(string id,string actual,Version version,Guid module,
+            string root,string path,string location,string assembly,string plugins)
+        {
+            if(string.IsNullOrEmpty(id) || id!=actual || version==null || id.Length>128 ||
+               id=="." || id==".." || id.IndexOfAny(Path.GetInvalidFileNameChars())>=0 ||
+               ResourcePolicy.Restricted(id,module) || ResourcePolicy.RestrictedPackage(assembly,plugins))
+                return false;
+            return string.Equals(Path.Combine(root,id+".cfg"),path,StringComparison.Ordinal) &&
+                string.Equals(location,assembly,StringComparison.OrdinalIgnoreCase);
+        }
+        private static bool Owned(ConfigFile file)
+        {
+            if(file.GetType()!=typeof(ConfigFile))return false;
+            string path=file.ConfigFilePath;
+            string id=Path.GetFileNameWithoutExtension(path);
+            if(!Chainloader.PluginInfos.TryGetValue(id,out var plugin) || plugin?.Metadata==null ||
+               plugin.Instance==null || !ReferenceEquals(plugin.Instance.Info,plugin) ||
+               !ReferenceEquals(plugin.Instance.Config,file))return false;
+            var module=plugin.Instance.GetType().Module;
+            return !ResourcePolicy.Restricted(module) &&
+                SameOwner(id,plugin.Metadata.GUID,plugin.Metadata.Version,module.ModuleVersionId,
+                    Paths.ConfigPath,path,plugin.Location,module.Assembly.Location,Paths.PluginPath) &&
+                IndexSafety.LocalDirectory(Paths.ConfigPath) && IndexSafety.IsPlain(path) &&
+                IndexSafety.LocalDirectory(Path.GetDirectoryName(plugin.Location)) && IndexSafety.IsPlain(plugin.Location);
+        }
+        private bool Accept(ConfigFile file,out bool adaptive)
+        {
+            adaptive=false;
+            foreach(var known in files)if(ReferenceEquals(file,known))return true;
+            if(discover==null)return false;
+            foreach(var known in discovered)
+                if(ReferenceEquals(file,known)){adaptive=true;return true;}
+            if(declined.Count+discovered.Count>=128)return false;
+            foreach(var other in declined)if(ReferenceEquals(file,other))return false;
+            try {adaptive=discover(file);}
+            catch(Exception) {adaptive=false;}
+            (adaptive?discovered:declined).Add(file);
+            return adaptive;
         }
         private static bool Free(MethodInfo m)
         {
@@ -94,7 +143,7 @@ namespace Oathforge
             return checkCast() && Free(typeof(Delegate).GetMethod("GetInvocationList",Type.EmptyTypes)) &&
                 Free(typeof(MulticastDelegate).GetMethod("GetInvocationList",Type.EmptyTypes));
         }
-        internal static void Prepare()
+        internal static void Prepare(bool adaptive)
         {
             try
             {
@@ -113,7 +162,12 @@ namespace Oathforge
                 state.Add("Therzie.Warfare");
                 state.Add("MidnightsFX.ValheimArmory");
                 state.Add("blacks7ar.MagicPlugin");
-                if(state.files.Count>0)active=state;
+                if(adaptive && Free(typeof(BaseUnityPlugin).GetProperty(nameof(BaseUnityPlugin.Info))?.GetMethod) &&
+                   Free(typeof(PluginInfo).GetProperty(nameof(PluginInfo.Instance))?.GetMethod) &&
+                   Free(typeof(PluginInfo).GetProperty(nameof(PluginInfo.Location))?.GetMethod) &&
+                   Free(typeof(PluginInfo).GetProperty(nameof(PluginInfo.Metadata))?.GetMethod))
+                    state.discover=Owned;
+                if(state.files.Count>0 || state.discover!=null)active=state;
             }
             catch(Exception){active=null;}
         }
@@ -164,7 +218,8 @@ namespace Oathforge
         {
             var c=active;
             active=null;
-            return c==null || !c.enabled ? "" : " notifications="+c.events+" listeners="+c.handlers;
+            return c==null || !c.enabled ? "" : " notifications="+c.events+" listeners="+c.handlers+
+                (c.discover==null?"":" recognizedFiles="+c.discovered.Count+" recognizedEvents="+c.adaptiveEvents);
         }
         internal void End(NotificationCursor cursor)
         {
@@ -174,20 +229,22 @@ namespace Oathforge
         {
             var c=active;
             if(c!=null && c.enabled && c.running==null && items!=null && items.Length>=64 &&
-               items.GetType()==typeof(Delegate[]) && file!=null)
-                foreach(var known in c.files)
-                    if(ReferenceEquals(file,known))
-                    {
-                        // A later Cast hook need not rebuild OnSettingChanged. Probe
-                        // once for this snapshot, never inside the listener loop.
-                        bool safe=false;
-                        try{safe=c.castUnchanged!=null && c.castUnchanged();}
-                        catch(Exception){}
-                        if(!safe){active=null;break;}
-                        ++c.events;
-                        c.handlers+=items.Length;
-                        return c.running=new NotificationCursor(items,c);
-                    }
+               items.GetType()==typeof(Delegate[]) && file!=null && c.Accept(file,out bool adaptive))
+            {
+                // A later Cast hook need not rebuild OnSettingChanged. Probe
+                // once for this snapshot, never inside the listener loop.
+                bool safe=false;
+                try{safe=c.castUnchanged!=null && c.castUnchanged();}
+                catch(Exception){}
+                if(safe)
+                {
+                    ++c.events;
+                    if(adaptive)++c.adaptiveEvents;
+                    c.handlers+=items.Length;
+                    return c.running=new NotificationCursor(items,c);
+                }
+                active=null;
+            }
             return items.Cast<Handler>().GetEnumerator();
         }
     }

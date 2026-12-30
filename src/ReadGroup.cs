@@ -39,6 +39,15 @@ namespace Oathforge
                 "OdinArchitect.Assets.odinarchitect","OdinArchitect.OdinArchitect","OA_LoadAssets",53,21,true),
             new OriginalRead(5,"OdinHorse","38782de7-8637-4d20-806f-41b980fec887",15703040,15021418,
                 "OdinHorse.assets.horsesets","OdinHorse.OdinHorse","LoadAssetBundle",242,49,false));
+        internal const string Architect1910="1822be63-38b2-4d5b-94d6-3174099c1fab";
+        internal const string Horse198="d655dfbf-d9d8-4095-abec-eb411aa26e44";
+        internal static readonly ReadGroup Builders1910=new ReadGroup(
+            "TeleportBoats",Builders.Ids,
+            new[]{"0.1.9","0.4.1","0.3.1","3.0.20","1.9.10","1.9.8"},
+            new OriginalRead(4,"OdinArchitect",Architect1910,21392896,21165141,
+                "OdinArchitect.Assets.odinarchitect","OdinArchitect.OdinArchitect","OA_LoadAssets",53,21,true),
+            new OriginalRead(5,"OdinHorse",Horse198,15704576,15021418,
+                "OdinHorse.assets.horsesets","OdinHorse.OdinHorse","LoadAssetBundle",242,49,false));
         internal const string Vehicles="dev.zolantris.inventorypatchdetector";
         internal static readonly ReadGroup Boats=new ReadGroup(
             "ValPerfMonitor",
@@ -69,6 +78,12 @@ namespace Oathforge
         private static readonly ReadGroup Recorded604=Observed604.Lead("Monstrum","Therzie.Monstrum","1.7.1");
         private static readonly ReadGroup Monstrum172=Vessels604.Lead("Monstrum","Therzie.Monstrum","1.7.2");
         private static readonly ReadGroup Recorded172=Observed604.Lead("Monstrum","Therzie.Monstrum","1.7.2");
+        // MWL 5.5 has changed resources and external bundles. Leave all of
+        // those to its own loader. Only overlap RAFT's unchanged primary read.
+        internal static readonly ReadGroup Vehicles55=new ReadGroup(
+            "More_World_Locations_AIO",Vessels604.Ids,
+            new[]{"5.5.0","1.2.0","1.2.0","6.0.4"},Vessels604.Reads[1]);
+        private static readonly ReadGroup Monstrum174=Vehicles55.Lead("Monstrum","Therzie.Monstrum","1.7.4");
         internal readonly bool LoadsLibrary;
         private static readonly ReadGroup[] starts={
             // A longer lead needs the same checked chain as the smaller
@@ -76,7 +91,10 @@ namespace Oathforge
             Harvest.Lead("Craft From Containers","aedenthorn.CraftFromContainers","4.1.0"),
             Builders.Lead("Oathforge Startup Public",Plugin.Id,Plugin.Version),
             Builders198.Lead("Oathforge Startup Public",Plugin.Id,Plugin.Version),
-            Harvest, Builders, Builders198, Boats,
+            Builders1910.Lead("Oathforge Startup Public",Plugin.Id,Plugin.Version),
+            Harvest, Builders, Builders198, Builders1910, Boats,
+            Monstrum174.Lead("Armory","Therzie.Armory","1.5.2"),
+            Monstrum174, Vehicles55,
             Recorded172.Lead("Armory","Therzie.Armory","1.5.0"),
             Monstrum172.Lead("Armory","Therzie.Armory","1.5.0"),
             Recorded604.Lead("Armory","Therzie.Armory","1.5.0"),
@@ -94,6 +112,9 @@ namespace Oathforge
                 new[]{"Therzie.Monstrum"}.Concat(Boats.Ids.Skip(1)).ToArray(),
                 new[]{"1.7.0"}.Concat(Boats.Versions.Skip(1)).ToArray(),Boats.Reads),
             Harvest.Part("Jotunn",1,2),
+            Builders1910.Part("OdinArchitect",4,2),
+            Builders1910.Part("OdinArchitect",4,1),
+            Builders1910.Part("OdinHorse",5,1),
             Builders.Part("OdinArchitect",4,2),
             Builders198.Part("OdinArchitect",4,2),
             Builders198.Part("OdinArchitect",4,1),

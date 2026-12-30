@@ -6,6 +6,7 @@ param(
     [string]$Csc='C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\Roslyn\csc.exe',
     [string]$OutputDirectory=(Join-Path $PSScriptRoot 'build'),
     [Alias('CheckCandidate')][switch]$CheckRelease,
+    [ValidatePattern('^[0-9A-F]{64}$')][string]$ExpectedHash,
     [string]$RaftFixtures,
     [string]$ProfilerFixture,
     [string]$NewProfilerFixture,
@@ -13,6 +14,7 @@ param(
     [string]$DragonFixture,
     [string]$TeleportFixture,
     [string]$MonitorFixture,
+    [string]$NewModsPlugins,
     [switch]$Test
 )
 $ErrorActionPreference='Stop'
@@ -26,9 +28,15 @@ foreach($path in @($Csc)+$references){
 }
 $refs=@($references|ForEach-Object {"/r:$_"})
 $src=@(Get-ChildItem -LiteralPath "$PSScriptRoot\src" -File -Filter *.cs|Sort-Object Name|ForEach-Object FullName)
-if($CheckRelease -and $src.Count -ne 64){throw 'Expected 64 source files for Public 2.7.0.'}
 $shared=@(Get-ChildItem -LiteralPath "$PSScriptRoot\adaptive" -File -Filter *.cs|Sort-Object Name|ForEach-Object FullName)
 if($shared.Count -ne 3){throw 'Expected three shared recovery sources.'}
+if($CheckRelease){
+    if($src.Count -ne 69){throw 'Expected 69 source files for Public 3.0.0.'}
+    $pin=(Get-Content -LiteralPath "$PSScriptRoot\verified.json" -Raw | ConvertFrom-Json).'plugins/OathforgeStartupPublic.dll'
+    if(!$pin -or $pin -cnotmatch '^[0-9A-F]{64}$'){throw 'Invalid DLL hash in verified.json.'}
+    if($ExpectedHash -and $ExpectedHash -cne $pin){throw 'ExpectedHash differs from verified.json.'}
+    $ExpectedHash=$pin
+}
 $src+=$shared
 $out=[IO.Directory]::CreateDirectory($OutputDirectory).FullName
 $dll=Join-Path $out 'OathforgeStartupPublic.dll'
@@ -36,10 +44,22 @@ $dll=Join-Path $out 'OathforgeStartupPublic.dll'
 if($LASTEXITCODE){throw 'Compilation failed.'}
 $hash=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
 Write-Output "SHA-256 $hash"
-if($CheckRelease){
-    $expected=(Get-Content -LiteralPath "$PSScriptRoot\verified.json" -Raw | ConvertFrom-Json).'plugins/OathforgeStartupPublic.dll'
-    if($hash -cne $expected){throw 'The output differs from verified.json. Check toolchain and reference versions.'}
-    Write-Output 'Public 2.7.0 matches the recorded release hash.'
+if($ExpectedHash){
+    if($hash -cne $ExpectedHash){throw 'The output differs from the expected hash. Check toolchain and reference versions.'}
+    Write-Output 'Startup Public 3.0.0 matches the expected hash.'
+}
+if($NewModsPlugins){
+    & $Csc /nologo /warnaserror+ /optimize+ "/out:$out\NewModsReads.exe" "$PSScriptRoot\tests\NewModsReads.cs"
+    if($LASTEXITCODE){throw 'New Mods checks failed to compile'}
+    & "$out\NewModsReads.exe" "$dll" "$Core" "$managed" "$NewModsPlugins"
+    if($LASTEXITCODE){throw 'New Mods checks failed'}
+    & $Csc /nologo /warnaserror+ /optimize+ "/out:$out\LayoutTests.exe" @refs "$PSScriptRoot\src\LayoutBatch.cs" "$PSScriptRoot\tests\LayoutTests.cs" "$PSScriptRoot\tests\LayoutSettings.cs"
+    if($LASTEXITCODE){throw 'Layout tests failed to compile'}
+    & "$out\LayoutTests.exe" "$dll" "$Core" "$managed" "$NewModsPlugins"
+    if($LASTEXITCODE){throw 'Layout tests failed'}
+    [IO.File]::WriteAllText("$out\LayoutTests.runtimeconfig.json",'{"runtimeOptions":{"tfm":"net8.0","framework":{"name":"Microsoft.NETCore.App","version":"8.0.0"}}}')
+    & dotnet exec "$out\LayoutTests.exe" "$dll" "$Core" "$managed" "$NewModsPlugins" Therzie
+    if($LASTEXITCODE){throw 'Therzie layout tests failed'}
 }
 if($NewProfilerFixture -or $SouthsilFixture -or $DragonFixture -or $TeleportFixture){
     if(!$NewProfilerFixture -or !$SouthsilFixture -or !$ProfilerFixture -or !$DragonFixture -or !$TeleportFixture){throw 'Supply both profiler versions, SouthsilArmor, Dragonlands and QuickTeleport.'}
@@ -57,13 +77,33 @@ if($NewProfilerFixture -or $SouthsilFixture -or $DragonFixture -or $TeleportFixt
         if($LASTEXITCODE){throw 'Independent item activation checks failed'}
     }
 }
+if($RaftFixtures -or $NewModsPlugins){
+    & $Csc /nologo /warnaserror+ /optimize+ "/out:$out\RaftFamilyTests.exe" @refs "$PSScriptRoot\tests\RaftFamilyTests.cs" "$PSScriptRoot\tests\RaftBindingTests.cs"
+    if($LASTEXITCODE){throw 'Failed to compile RAFT configuration checks'}
+}
+if($NewModsPlugins){
+    $jotunn="$NewModsPlugins\ValheimModding-Jotunn"
+    $folder="$NewModsPlugins\zolantris-ValheimRAFT"
+    $required=@{
+        "$jotunn\Jotunn.dll"='14EC62013295BA8C7F01FD4548B4FBCCFD7C3947FEB1B1A813F291EC384C72EC'
+        "$folder\DynamicLocations.dll"='E01939F0C9590E3822C37949AD2F78F4D7EEC67EDAA99DD1CF3D71BC9B1E30DA'
+        "$folder\ServerSync.dll"='E8B61F621CC396C529D9194F202E0B22C6591DD919363A4501A579F9F7252E0E'
+        "$folder\ValheimRAFT.dll"='5425A84A46191F2BB02912F850E30188358936466E425C1504214291EF57F2D4'
+        "$folder\ValheimVehicles.dll"='45C2E11788B0BF1AACF79789D990ED2BFF184D07701EB26AE8FC73D2EF7B93F0'
+        "$folder\ZdoWatcher.dll"='AA931D430D117CDF9142CB65AB9587A6F7D4CC81033CB640FC1F614D143A3057'
+        "$folder\Zolantris.Shared.dll"='F8AC81F2B927F280F89776ABBA173363BCF10752A453FAA356A870135D402CD9'
+    }
+    foreach($file in $required.Keys){
+        if((Get-FileHash -LiteralPath $file).Hash -cne $required[$file]){throw 'Review New Mods RAFT fixture'}
+    }
+    & "$out\RaftFamilyTests.exe" "$dll" "$Core" "$managed" "$folder" '6.0.4' "$jotunn"
+    if($LASTEXITCODE){throw 'New Mods RAFT 6.0.4 verification failed'}
+}
 if($RaftFixtures){
     $fixtureRoot=Split-Path -Parent (Resolve-Path -LiteralPath $RaftFixtures).Path
     $jotunn=Join-Path $fixtureRoot 'ValheimModding-Jotunn\2.30.3\plugins'
     if((Get-FileHash -LiteralPath "$jotunn\Jotunn.dll").Hash -cne
         '14EC62013295BA8C7F01FD4548B4FBCCFD7C3947FEB1B1A813F291EC384C72EC'){throw 'Unexpected Jotunn fixture'}
-    & $Csc /nologo /warnaserror+ /optimize+ "/out:$out\RaftFamilyTests.exe" @refs "$PSScriptRoot\tests\RaftFamilyTests.cs" "$PSScriptRoot\tests\RaftBindingTests.cs"
-    if($LASTEXITCODE){throw 'Failed to compile RAFT configuration checks'}
     foreach($release in '5.1.4','6.0.4'){
         $folder=Join-Path $RaftFixtures "$release\plugins"
         & "$out\RaftFamilyTests.exe" "$dll" "$Core" "$managed" "$folder" "$release" "$jotunn"
@@ -71,7 +111,7 @@ if($RaftFixtures){
     }
 }
 if($Test){
-    & $Csc /nologo /warnaserror+ /optimize+ "/out:$out\NotificationTests.exe" @refs "$PSScriptRoot\src\MenuNotifications.cs" "$PSScriptRoot\tests\NotificationTests.cs"
+    & $Csc /nologo /warnaserror+ /optimize+ "/out:$out\NotificationTests.exe" @refs "$PSScriptRoot\src\MenuNotifications.cs" "$PSScriptRoot\src\IndexSafety.cs" "$PSScriptRoot\src\ResourcePolicy.cs" "$PSScriptRoot\tests\NotificationTests.cs"
     if($LASTEXITCODE){throw 'Failed to compile notification tests.'}
     & "$out\NotificationTests.exe" "$Core" "$dll"
     if($LASTEXITCODE){throw 'Notification tests failed.'}

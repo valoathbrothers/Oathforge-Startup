@@ -61,7 +61,7 @@ class TherzieTests
         foreach(var name in new[]{"Bind","BindHere","SetupLanguagePostfix","LoadFor"})
         {
             var kind=name.StartsWith("Bind")?"ConfigLayoutEngine":"Localizer";
-            var body=asm.GetType("TherzieLibrary."+kind,true).GetMethod(name,All).GetMethodBody().GetILAsByteArray();
+            var body=(byte[])asm.GetType("TherzieLibrary."+kind,true).GetMethod(name,All).GetMethodBody().GetILAsByteArray().Clone();
             Expect(Check("Proof",name,body),name);
             for(int i=0;i<body.Length;i++){
                 body[i]^=1;

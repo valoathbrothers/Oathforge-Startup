@@ -1,8 +1,8 @@
 {
   "name": "Oathforge_Startup",
-  "version_number": "2.7.0",
+  "version_number": "3.0.0",
   "website_url": "https://github.com/valoathbrothers/Oathforge-Startup",
-  "description": "Less loading. More longships. Start supported mod assets earlier and group repeated settings saves without keeping a second copy of your mod files.",
+  "description": "Experimental Valheim startup optimizations for large mod packs. Groups repeated settings writes, speeds up menu notifications and starts selected asset reads earlier.",
   "dependencies": [
     "denikson-BepInExPack_Valheim-5.4.2360"
   ]

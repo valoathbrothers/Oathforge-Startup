@@ -91,6 +91,10 @@ namespace Oathforge
             var root=Paths.PluginPath+Path.DirectorySeparatorChar;
             var plan=ReadSchedule.Create(TypeLoader.LoadAssemblyCache<PluginInfo>("chainloader"),root,Paths.ProcessName);
             if(plan==null)return;
+            // A version chooses a candidate only. The exact module, loader order,
+            // managers, original resource directory and live claims are still required.
+            if(inside && next==RegistrySet.Equipment && plan.Info.TryGetValue(next.Id,out var equipment) &&
+               equipment.Metadata.Version.ToString()=="1.5.2")next=RegistrySet.Equipment152;
             var prefix=Chainloader.PluginInfos.Keys.ToArray();
             if(inside)
             {

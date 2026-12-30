@@ -19,12 +19,25 @@ namespace Oathforge
         internal const string Id="oathforge.startup.filenames";
         private static readonly Guid LibraryId=new Guid("2e26dc12-7e3f-4821-b786-3841bab06706");
         private static bool IsLibrary(Module m) =>
-            m.ModuleVersionId==LibraryId || m.ModuleVersionId==TherzieBindings.LibraryId;
+            m.ModuleVersionId==LibraryId || m.ModuleVersionId==TherzieBindings.LibraryId ||
+            m.ModuleVersionId==LayoutPlan.Library.ModuleId;
         private static bool KnownLibraryCode(MethodInfo method) =>
             method.Module.ModuleVersionId==LibraryId ||
             (method.Module.ModuleVersionId==TherzieBindings.LibraryId &&
              method.Module.Assembly.GetName().Name=="TherzieLibrary" &&
-             TherzieBindings.Proof(method.Name,method.GetMethodBody()?.GetILAsByteArray()));
+             TherzieBindings.Proof(method.Name,method.GetMethodBody()?.GetILAsByteArray())) ||
+            (method.Module.ModuleVersionId==LayoutPlan.Library.ModuleId && !method.Module.Assembly.IsDynamic &&
+             method.Module.Assembly.GetName().Name=="TherzieLibrary" &&
+             Library105(method.Name,method.GetMethodBody()?.GetILAsByteArray()));
+        // Permission here is only for the exact search call. The library
+        // must still enumerate owners, open files and register translations.
+        private static bool Library105(string name,byte[] body)
+        {
+            if(name=="SetupLanguagePostfix")
+                return LayoutPlan.Digest("64A3A4DEC51BF9D1768070C5046A015F2A5C570722CDDCEBFAF8F8BF139975CD",body);
+            return name=="LoadFor" &&
+                LayoutPlan.Digest("3F3EA0E5182AFC5EEF74B20FF5926AA4B9E7DF4AA37DDFAC40D830020C61C6DD",body);
+        }
         private static readonly HashSet<Guid> TeleportIds=new HashSet<Guid>{
             new Guid("519694a4-1fb9-4e17-80d8-aef00e54f6e0"),new Guid("ff377c1d-be94-47a5-97c0-e210e8c3afe9"),
             new Guid("5a122ade-6846-4574-ba20-30a8a6bc8bc6"),new Guid("6db1aad5-6815-4d44-ade0-4229169cec49")
@@ -125,6 +138,8 @@ namespace Oathforge
         {
             if(callback.Name!="SetupLanguagePostfix" || !KnownLibraryCode(callback) ||
                 callback.DeclaringType?.FullName!="TherzieLibrary.Localizer" || !Compatible(callback,false))return;
+            if(callback.Module.ModuleVersionId==LayoutPlan.Library.ModuleId &&
+               !LayoutPlan.LoadedLibrary(callback.Module))return;
             var owner=callback.DeclaringType.GetNestedType("Owner",BindingFlags.NonPublic|BindingFlags.Public);
             if(owner==null || !callback.GetParameters().Select(x=>x.ParameterType).SequenceEqual(new[]{language,typeof(string)}))return;
             var target=AccessTools.DeclaredMethod(callback.DeclaringType,"LoadFor",new[]{owner,language,typeof(string)});

@@ -1,4 +1,7 @@
-"""Standalone Mono checks. Use 'all' for isolated, sequential processes."""
+"""Recheck the New Mods build under the game's standalone Mono library.
+Use a disposable build directory with compiled tests, never a game profile.
+Each suite runs in a separate Python process. No game launch, mods or cache.
+"""
 from ctypes import CDLL, POINTER, c_char_p as text, c_int, c_void_p as ptr
 from hashlib import sha256
 from pathlib import Path
@@ -6,44 +9,45 @@ import os
 import subprocess
 import sys
 
-def run(name):
-    here = Path(__file__).resolve().parents[1]
-    out = here/'build'
-    core = Path(os.environ['BEPINEX_CORE']).resolve(strict=True)
-    cache = Path(os.environ['APPDATA'])/'Thunderstore Mod Manager/DataFolder/Valheim/cache'
+CASES = ("layout","therzie","events","reads","language","raft")
+
+
+def run(name, output, fixture):
+    out = Path(output).absolute()
+    base = Path(fixture).absolute()
+    core = base/'core'
+    plugins = base/'plugins'
     game = Path(os.environ['ProgramFiles(x86)'])/'Steam/steamapps/common/Valheim'
     managed = game/'valheim_Data/Managed'
     runtime = game/'MonoBleedingEdge'
     mono = runtime/'EmbedRuntime/mono-2.0-bdwgc.dll'
     plugin = out/'OathforgeStartupPublic.dll'
-    jotunn = cache/'ValheimModding-Jotunn/2.30.3/plugins'
-    if name not in ('5.1.4','6.0.4','settings','language','timers'):
-        raise ValueError('Expected RAFT 5.1.4, 6.0.4, settings, language or timers')
-    runner = out/('TherzieTests.exe' if name=='settings' else 'RaftFamilyTests.exe')
-    paths = [managed,core,jotunn]
-    inputs = [runner,plugin,core,managed]
-    if name=='timers':
-        runner=out/'ItemHookTests.exe'
-        paths=[managed,core]
-        load=cache/'sighsorry-LoadTimeProfiler/1.3.7/patchers/LoadTimeProfiler.dll'
-        vm=cache/'BarryWhite-ValPerfMonitor/1.6.1/plugins/ValPerfMonitor.dll'
-        for path,digest in [
-            (load,'DA8919E02A7D60EBF7590D7222FA80F4A47DAE7313E12338C7406DFE6E293069'),
-            (vm,'328B114E1B86022CA2ADC60ACF3B4BDD7A5C64B76DC7F3F3A5763E03552A2C87')]:
-            if path.resolve(strict=True)!=path or sha256(path.read_bytes()).hexdigest().upper()!=digest:
-                raise ValueError('Timer test input changed')
-        inputs=[runner,plugin,core,managed,load,vm]
+    jotunn = plugins/'ValheimModding-Jotunn'
+    raft = plugins/'zolantris-ValheimRAFT'
+    paths = [managed,core]
+    if name not in CASES:
+        raise ValueError("Specify one of "+", ".join(CASES))
+    if not base.is_dir() or not out.is_dir() or base in out.parents or base == out:
+        raise ValueError('Use a separate, disposable test output folder')
+    if sha256(plugin.read_bytes()).hexdigest().upper() != '801AEA8F1507CFD15E318AF04B1330D68755B71F8C7BB79A389D49DC07308EC7':
+        raise ValueError("Recheck the selected DLL")
+    common = [plugin,core,managed]
+    if name=='raft':
+        runner=out/'RaftFamilyTests.exe'
+        paths.extend([jotunn,raft])
+        inputs=[runner,*common,raft,'6.0.4',jotunn]
+    elif name=='events':
+        runner=out/'NotificationTests.exe'
+        inputs=[runner,core,plugin]
     elif name=='language':
         runner=out/'AdaptiveLanguageTests.exe'
-        inputs[0]=runner
-        paths=[managed,core]
-    elif name=='settings':
-        paths.append(cache/'Therzie-TherzieLibrary/1.0.2')
-        inputs.append(cache)
+        inputs=[runner,*common]
     else:
-        paths.append(cache/'zolantris-ValheimRAFT'/name/'plugins')
-        inputs.extend([paths[-1],name,jotunn])
-    for p in [*paths,runner,plugin,mono]:
+        runner=out/('NewModsReads.exe' if name=='reads' else 'LayoutTests.exe')
+        inputs=[runner,*common,plugins]
+        if name=='therzie':
+            inputs.append('Therzie')
+    for p in [*paths,runner,plugin,plugins,mono]:
         if p.resolve(strict=True)!=p:
             raise ValueError('Indirect input')
     if sha256(mono.read_bytes()).hexdigest().upper()!='61FE54F7274AC8B607BC0598219BC1939664C558B03800BA54890E46C83268CF':
@@ -71,8 +75,11 @@ def run(name):
         api('jit_cleanup',None,ptr)(domain)
 
 if __name__=='__main__':
+    if len(sys.argv)!=4:
+        raise SystemExit("Usage: mono-check.py all|SUITE BUILD_OUTPUT DISPOSABLE_BEPINEX_DIRECTORY")
     if sys.argv[1]=='all':
-        for case in ('5.1.4','6.0.4','settings','language','timers'):
-            subprocess.run([sys.executable,'-I','-B',str(Path(__file__).resolve()),case],check=True)
+        for case in CASES:
+            print("Mono",case,flush=True)
+            subprocess.run([sys.executable,'-I','-B',str(Path(__file__).resolve()),case,*sys.argv[2:]],check=True)
         sys.exit(0)
-    sys.exit(run(sys.argv[1]))
+    sys.exit(run(*sys.argv[1:]))

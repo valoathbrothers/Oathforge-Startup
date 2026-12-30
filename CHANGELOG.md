@@ -1,5 +1,15 @@
 # Oathforge Startup
 
+## 3.0.0 · Experimental
+
+Recognizes large BepInEx settings notifications on additional plugins. Preserves the order of listeners.
+
+Groups repeated settings writes for reviewed WeatherOverhaul, FarLands, TherzieLibrary, Warfare and Monstrum versions. Set `GroupSharedLayouts = false` to opt out.
+
+Supports more early read schedules and reuses validated TherzieLibrary translation searches. No additional dependency.
+
+All eight matched menu tests passed. World checks still logged two ValheimRAFT material errors per run. Some generated Epic Loot lists changed order. Multiplayer remains unverified.
+
 ## 2.7.0
 
 Added support for updated OdinArchitect, OdinHorse, Monstrum and QuickTeleport load orders. Preserved checks for earlier supported versions.
